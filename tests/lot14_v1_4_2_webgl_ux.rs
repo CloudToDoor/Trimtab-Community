@@ -165,7 +165,7 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     assert!(html.contains("id=\"sidebarBackdrop\""));
     assert!(html.contains("search-pill-input"));
     assert!(html.contains("oidc-user-badge"));
-    assert!(html.contains("?v=1.8.1"));
+    assert!(html.contains("?v=1.9.0"));
     assert!(tokens_css.contains("--content-max"));
     assert!(tokens_css.contains("--z-sidebar-backdrop"));
     assert!(comp_css.contains("100dvh"));

@@ -266,23 +266,99 @@ impl EmbeddingProvider for EmbeddingClient {
             if texts.is_empty() {
                 return Ok(Vec::new());
             }
-            if self.profile.auto_manage_models {
-                let _ = crate::inference::ensure_model_loaded(&self.profile).await?;
-            }
-            match self.profile.protocol {
-                InferenceProtocol::Off => Err(InferenceError::Disabled),
-                InferenceProtocol::OpenaiCompat | InferenceProtocol::OpenaiResponses => {
-                    self.embed_openai_compat(texts).await
-                }
-                InferenceProtocol::Ollama => self.embed_ollama(texts).await,
-                InferenceProtocol::Gemini => self.embed_gemini(texts).await,
-                InferenceProtocol::AzureOpenai => self.embed_azure_openai(texts).await,
-                InferenceProtocol::Cohere => self.embed_cohere(texts).await,
-                InferenceProtocol::Huggingface => self.embed_huggingface(texts).await,
-                InferenceProtocol::OnnxEmbedded => self.embed_onnx(texts),
-                other => Err(InferenceError::UnsupportedProtocol(other)),
-            }
+            let started = std::time::Instant::now();
+            let outcome = self.embed_batch_inner(texts).await;
+            latency::record(started.elapsed(), outcome.is_ok());
+            outcome
         })
+    }
+}
+
+impl EmbeddingClient {
+    async fn embed_batch_inner(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, InferenceError> {
+        if self.profile.auto_manage_models {
+            let _ = crate::inference::ensure_model_loaded(&self.profile).await?;
+        }
+        match self.profile.protocol {
+            InferenceProtocol::Off => Err(InferenceError::Disabled),
+            InferenceProtocol::OpenaiCompat | InferenceProtocol::OpenaiResponses => {
+                self.embed_openai_compat(texts).await
+            }
+            InferenceProtocol::Ollama => self.embed_ollama(texts).await,
+            InferenceProtocol::Gemini => self.embed_gemini(texts).await,
+            InferenceProtocol::AzureOpenai => self.embed_azure_openai(texts).await,
+            InferenceProtocol::Cohere => self.embed_cohere(texts).await,
+            InferenceProtocol::Huggingface => self.embed_huggingface(texts).await,
+            InferenceProtocol::OnnxEmbedded => self.embed_onnx(texts),
+            other => Err(InferenceError::UnsupportedProtocol(other)),
+        }
+    }
+}
+
+/// Latence des appels au moteur d'embeddings, tous rôles confondus (V1.9.0, `/metrics`).
+/// Histogramme cumulatif à seaux fixes en atomiques : aucune allocation ni verrou par appel.
+pub mod latency {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    /// Bornes supérieures des seaux, en secondes.
+    pub const BUCKETS_SECONDS: [f64; 10] = [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
+
+    static BUCKET_COUNTS: [AtomicU64; 10] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static SUM_MICROS: AtomicU64 = AtomicU64::new(0);
+    static ERRORS: AtomicU64 = AtomicU64::new(0);
+
+    /// Relevé instantané de l'histogramme.
+    #[derive(Debug, Clone, Default)]
+    pub struct LatencySnapshot {
+        /// Effectifs cumulés par seau (même ordre que [`BUCKETS_SECONDS`]).
+        pub cumulative: Vec<u64>,
+        pub count: u64,
+        pub sum_seconds: f64,
+        pub errors: u64,
+    }
+
+    pub fn record(elapsed: Duration, ok: bool) {
+        let secs = elapsed.as_secs_f64();
+        for (bound, counter) in BUCKETS_SECONDS.iter().zip(BUCKET_COUNTS.iter()) {
+            if secs <= *bound {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        COUNT.fetch_add(1, Ordering::Relaxed);
+        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        SUM_MICROS.fetch_add(micros, Ordering::Relaxed);
+        if !ok {
+            ERRORS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot() -> LatencySnapshot {
+        let sum_micros = SUM_MICROS.load(Ordering::Relaxed);
+        // Conversion volontairement approchée : la somme sert à une moyenne affichée.
+        #[allow(clippy::cast_precision_loss)]
+        let sum_seconds = sum_micros as f64 / 1_000_000.0;
+        LatencySnapshot {
+            cumulative: BUCKET_COUNTS
+                .iter()
+                .map(|c| c.load(Ordering::Relaxed))
+                .collect(),
+            count: COUNT.load(Ordering::Relaxed),
+            sum_seconds,
+            errors: ERRORS.load(Ordering::Relaxed),
+        }
     }
 }
 

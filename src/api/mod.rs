@@ -11,6 +11,7 @@ pub mod memory_handlers;
 pub mod metrics_handlers;
 pub mod openapi;
 pub mod radar_handlers;
+pub mod reindex_handlers;
 pub mod system_handlers;
 
 use std::sync::Arc;
@@ -28,7 +29,7 @@ use serde_json::Value;
 use crate::advisor::AdvisorEngine;
 use crate::api::auth::extract_actor;
 use crate::api::events::{LiveEvent, LIVE_BUS_CAPACITY};
-use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
+use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError, ReindexJobManager};
 use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
@@ -65,6 +66,7 @@ pub struct AppState {
     pub oidc: OidcVerifier,
     pub licensing: LicensingEngine,
     pub reporting: ReportingEngine,
+    pub reindex: ReindexJobManager,
     pub events: broadcast::Sender<LiveEvent>,
     pub started_at: Instant,
 }
@@ -118,6 +120,24 @@ impl AppState {
         );
         let reporting = ReportingEngine::new(db.clone(), licensing.clone());
         let (events, _) = broadcast::channel(LIVE_BUS_CAPACITY);
+        let reindex = ReindexJobManager::new(
+            db.clone(),
+            pack_store.clone(),
+            codegraph.clone(),
+            memory.clone(),
+        );
+        let bus = events.clone();
+        reindex.set_emitter(Arc::new(move |project_id, action, job_id, data| {
+            let ev = LiveEvent::new(
+                project_id,
+                "codegraph",
+                action,
+                Some(job_id),
+                "trimtab-reindex",
+            )
+            .with_data(data);
+            let _ = bus.send(ev);
+        }));
         Ok(Self {
             config,
             db,
@@ -133,6 +153,7 @@ impl AppState {
             oidc,
             licensing,
             reporting,
+            reindex,
             events,
             started_at: Instant::now(),
         })
@@ -208,6 +229,8 @@ pub struct HealthResponse {
     pub design: DesignHealthSummary,
     pub exec: ExecHealthSummary,
     pub licensing: LicensingHealth,
+    /// Jobs de réindexation en cours (V1.9.0).
+    pub reindex_running: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,6 +332,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/graph/reindex",
             post(graph_handlers::reindex_repo),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/reindex/jobs",
+            get(reindex_handlers::list_jobs),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/reindex/jobs/{job_id}",
+            get(reindex_handlers::get_job),
         )
         .route(
             "/v1/projects/{project_id}/graph/search",
@@ -452,6 +483,26 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/admin/projects/{project_id}/inference/sync",
             post(admin_handlers::sync_project_inference_model),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/reindex/settings",
+            get(reindex_handlers::get_settings).put(reindex_handlers::put_settings),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/reindex/jobs",
+            post(reindex_handlers::admin_start_job),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/reindex/test-embeddings",
+            post(reindex_handlers::test_embeddings),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/inference/profiles",
+            get(reindex_handlers::inference_profiles),
+        )
+        .route(
+            "/v1/admin/reindex/jobs/{job_id}/{action}",
+            post(reindex_handlers::admin_control_job),
         )
         .route("/v1/admin/packs/reload", post(admin_handlers::reload_packs))
         .route(
@@ -755,5 +806,6 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         design: state.design.health_summary(),
         exec: state.exec.health_summary(),
         licensing: state.licensing.health(),
+        reindex_running: state.reindex.running_count(),
     }))
 }

@@ -16,6 +16,7 @@ const MIGRATION_0002: &str = include_str!("../../migrations/0002_radar.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_visualizer_v14.sql");
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_exec_runs.sql");
 const MIGRATION_0005: &str = include_str!("../../migrations/0005_licensing_reports.sql");
+const MIGRATION_0006: &str = include_str!("../../migrations/0006_reindex_jobs.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -27,6 +28,8 @@ pub enum StorageError {
     LockPoisoned,
     #[error("erreur sauvegarde/restauration : {0}")]
     Backup(String),
+    #[error("base occupée par une écriture en cours")]
+    Busy,
 }
 
 /// Métriques consolidées SQLite WAL pour la page d'administration (D015).
@@ -84,9 +87,16 @@ pub struct PrometheusSnapshot {
     pub db_size_bytes: u64,
     pub wal_size_bytes: u64,
 }
+/// Accès SQLite partagé.
+///
+/// Toutes les écritures passent par une connexion unique protégée par un verrou. La sonde de
+/// santé utilise sa propre connexion en lecture seule (V1.9.0) : un traitement long qui garde le
+/// verrou principal (réindexation, sauvegarde) ne rend jamais `/healthz` muet.
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    probe: Option<Arc<Mutex<Connection>>>,
+    journal_mode: Arc<str>,
 }
 
 impl Database {
@@ -100,9 +110,15 @@ impl Database {
         let conn = Connection::open(path)?;
         configure_connection(&conn)?;
         run_migrations(&conn)?;
+        let journal_mode = read_journal_mode(&conn)?;
+        let probe = open_probe_connection(path)
+            .ok()
+            .map(|c| Arc::new(Mutex::new(c)));
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            probe,
+            journal_mode: journal_mode.into(),
         })
     }
 
@@ -111,8 +127,11 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         configure_connection(&conn)?;
         run_migrations(&conn)?;
+        let journal_mode = read_journal_mode(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            probe: None,
+            journal_mode: journal_mode.into(),
         })
     }
 
@@ -138,10 +157,10 @@ impl Database {
         Ok(ids)
     }
 
+    /// Mode de journal relevé à l'ouverture (WAL est persistant dans le fichier) : aucune
+    /// attente sur le verrou principal.
     pub fn journal_mode(&self) -> Result<String, StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let mode: String = conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
-        Ok(mode)
+        Ok(self.journal_mode.to_string())
     }
 
     pub fn foreign_keys_enabled(&self) -> Result<bool, StorageError> {
@@ -216,6 +235,8 @@ impl Database {
             "instance_settings",
             "feature_flag_overrides",
             "trimtab_reports",
+            "reindex_jobs",
+            "reindex_settings",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -461,13 +482,46 @@ impl Database {
         Ok(versions)
     }
 
+    /// Sonde de santé indépendante du verrou d'écriture : connexion dédiée en lecture seule sur
+    /// le fichier, ou, pour une base en mémoire, essai du verrou sans attente (un verrou tenu
+    /// prouve que le moteur travaille).
     pub fn health_check(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        let probe: i64 = conn.query_row("SELECT 1;", [], |row| row.get(0))?;
+        let probe: i64 = if let Some(probe_conn) = &self.probe {
+            let conn = probe_conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            conn.query_row("SELECT COUNT(1) FROM schema_migrations;", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|n| i64::from(n > 0))?
+        } else {
+            match self.conn.try_lock() {
+                Ok(conn) => conn.query_row("SELECT 1;", [], |row| row.get(0))?,
+                Err(std::sync::TryLockError::WouldBlock) => 1,
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(StorageError::LockPoisoned)
+                }
+            }
+        };
         if probe == 1 {
             Ok(())
         } else {
             Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery))
+        }
+    }
+
+    /// Lecture courte qui n'attend jamais le verrou d'écriture : connexion de sonde si la base
+    /// est un fichier, sinon essai du verrou principal (`StorageError::Busy` s'il est tenu).
+    pub(crate) fn read_without_waiting<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
+    ) -> Result<T, StorageError> {
+        if let Some(probe_conn) = &self.probe {
+            let conn = probe_conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            return f(&conn).map_err(StorageError::from);
+        }
+        match self.conn.try_lock() {
+            Ok(conn) => f(&conn).map_err(StorageError::from),
+            Err(std::sync::TryLockError::WouldBlock) => Err(StorageError::Busy),
+            Err(std::sync::TryLockError::Poisoned(_)) => Err(StorageError::LockPoisoned),
         }
     }
 
@@ -531,6 +585,22 @@ fn upsert_project_tx(
     Ok(())
 }
 
+fn read_journal_mode(conn: &Connection) -> Result<String, StorageError> {
+    let mode: String = conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
+    Ok(mode)
+}
+
+/// Connexion de sonde en lecture seule : elle lit l'instantané WAL validé sans jamais attendre
+/// l'écrivain.
+fn open_probe_connection(path: &Path) -> Result<Connection, StorageError> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.pragma_update(None, "busy_timeout", 150)?;
+    Ok(conn)
+}
+
 fn configure_connection(conn: &Connection) -> Result<(), StorageError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -553,6 +623,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0003_visualizer_v14", MIGRATION_0003),
         ("0004_exec_runs", MIGRATION_0004),
         ("0005_licensing_reports", MIGRATION_0005),
+        ("0006_reindex_jobs", MIGRATION_0006),
     ];
     for (version, sql) in migrations {
         let exists: i64 = conn.query_row(
@@ -576,7 +647,58 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
 
 #[cfg(test)]
 mod tests {
-    use super::Database;
+    use super::{Database, StorageError};
+
+    /// V1.9.0 : un écrivain qui garde le verrou principal ne rend pas la sonde de santé muette.
+    #[test]
+    fn health_check_does_not_wait_for_the_write_lock() {
+        let dir = tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("trimtab.db")).expect("open db");
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder = db.clone();
+        let worker = std::thread::spawn(move || {
+            holder
+                .with_conn::<(), StorageError>(|_conn| {
+                    let _ = locked_tx.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                    Ok(())
+                })
+                .expect("hold");
+        });
+        locked_rx.recv().expect("locked");
+        let started = std::time::Instant::now();
+        db.health_check().expect("health");
+        assert_eq!(db.journal_mode().expect("mode").to_lowercase(), "wal");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "la sonde a attendu le verrou d'écriture : {elapsed:?}"
+        );
+        worker.join().expect("join");
+
+        // Base en mémoire : verrou tenu = moteur occupé mais vivant.
+        let mem = Database::open_in_memory().expect("mem");
+        let holder = mem.clone();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let w2 = std::thread::spawn(move || {
+            holder
+                .with_conn::<(), StorageError>(|_c| {
+                    let _ = tx2.send(());
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    Ok(())
+                })
+                .expect("hold mem");
+        });
+        rx2.recv().expect("locked mem");
+        let t = std::time::Instant::now();
+        mem.health_check().expect("health mem");
+        assert!(t.elapsed() < std::time::Duration::from_millis(200));
+        assert!(matches!(
+            mem.read_without_waiting(|c| c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))),
+            Err(StorageError::Busy)
+        ));
+        w2.join().expect("join mem");
+    }
     use rusqlite::params;
     use tempfile::tempdir;
 
@@ -661,6 +783,7 @@ mod tests {
                 "0003_visualizer_v14".to_string(),
                 "0004_exec_runs".to_string(),
                 "0005_licensing_reports".to_string(),
+                "0006_reindex_jobs".to_string(),
             ]
         );
     }

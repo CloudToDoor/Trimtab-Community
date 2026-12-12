@@ -267,6 +267,59 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> Result<Respons
         );
     }
 
+    // 16. Réindexation (V1.9.0) : jobs, avancement par dépôt et phase, dernière réussite, durée,
+    // erreurs.
+    let projects: Vec<String> = registry.projects.keys().cloned().collect();
+    state.reindex.write_prometheus(&mut out, &projects);
+
+    // 17. Latence des appels au moteur d'embeddings (histogramme, tous rôles).
+    let lat = crate::inference::embeddings::latency::snapshot();
+    let _ = writeln!(
+        out,
+        "# HELP trimtab_embeddings_request_duration_seconds Latence des appels au moteur d'embeddings."
+    );
+    let _ = writeln!(
+        out,
+        "# TYPE trimtab_embeddings_request_duration_seconds histogram"
+    );
+    for (bound, count) in crate::inference::embeddings::latency::BUCKETS_SECONDS
+        .iter()
+        .zip(lat.cumulative.iter())
+    {
+        let _ = writeln!(
+            out,
+            "trimtab_embeddings_request_duration_seconds_bucket{{le=\"{bound}\"}} {count}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "trimtab_embeddings_request_duration_seconds_bucket{{le=\"+Inf\"}} {}",
+        lat.count
+    );
+    let _ = writeln!(
+        out,
+        "trimtab_embeddings_request_duration_seconds_sum {:.6}",
+        lat.sum_seconds
+    );
+    let _ = writeln!(
+        out,
+        "trimtab_embeddings_request_duration_seconds_count {}",
+        lat.count
+    );
+    let _ = writeln!(
+        out,
+        "# HELP trimtab_embeddings_request_errors_total Appels au moteur d'embeddings en échec."
+    );
+    let _ = writeln!(
+        out,
+        "# TYPE trimtab_embeddings_request_errors_total counter"
+    );
+    let _ = writeln!(
+        out,
+        "trimtab_embeddings_request_errors_total {}",
+        lat.errors
+    );
+
     let mut resp = out.into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,

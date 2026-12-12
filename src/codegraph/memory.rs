@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
+use crate::codegraph::reindex_jobs::{ReindexPhase, RepoTracker};
 use crate::codegraph::vector_v14::{VectorMapQuery, VectorMapResponse};
 use crate::codegraph::viz_cache::VizMemoryCache;
-use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind, SymbolSearchFilter};
+use crate::codegraph::{CodeGraphEngine, CodeGraphError, CodeSymbol, EdgeKind, SymbolSearchFilter};
 use crate::domain::{ActorContext, TaskContextPacket};
 use crate::inference::{EmbeddingClient, EmbeddingProvider, InferenceError};
 use crate::pack::{qdrant_collection_alias, LoadedPack, PackStore, ResolvedVault};
@@ -61,6 +62,66 @@ pub enum MemoryError {
     Storage(#[from] StorageError),
     #[error("erreur d'entrée/sortie : {0}")]
     Io(#[from] std::io::Error),
+    #[error("synchronisation interrompue : {0}")]
+    Interrupted(String),
+}
+
+/// Plafonds de la synchronisation des vecteurs code (V1.9.0).
+#[derive(Debug, Clone)]
+pub struct EmbedOptions {
+    /// Symboles par appel au moteur d'embeddings.
+    pub batch_size: usize,
+    /// Appels par minute au moteur d'embeddings (0 = sans limite).
+    pub rate_per_minute: u32,
+    /// Pages de 500 symboles au plus par passage.
+    pub max_pages: usize,
+}
+
+impl Default for EmbedOptions {
+    fn default() -> Self {
+        Self {
+            batch_size: EMBED_BATCH_SIZE,
+            rate_per_minute: 0,
+            max_pages: 40,
+        }
+    }
+}
+
+/// Espace les appels pour respecter `rate_per_minute` (attente asynchrone, aucun fil bloqué).
+struct RateLimiter {
+    interval: Option<std::time::Duration>,
+    next_slot: Option<tokio::time::Instant>,
+}
+
+impl RateLimiter {
+    fn new(rate_per_minute: u32) -> Self {
+        let interval = (rate_per_minute > 0)
+            .then(|| std::time::Duration::from_millis(60_000 / u64::from(rate_per_minute)));
+        Self {
+            interval,
+            next_slot: None,
+        }
+    }
+
+    async fn wait(&mut self) {
+        let Some(interval) = self.interval else {
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        if let Some(slot) = self.next_slot {
+            if slot > now {
+                tokio::time::sleep_until(slot).await;
+            }
+        }
+        self.next_slot = Some(tokio::time::Instant::now() + interval);
+    }
+}
+
+fn interrupted(err: CodeGraphError) -> MemoryError {
+    match err {
+        CodeGraphError::Interrupted(reason) => MemoryError::Interrupted(reason),
+        other => MemoryError::Interrupted(other.to_string()),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -651,6 +712,20 @@ impl MemoryEngine {
         project_id: &str,
         repo_id: &str,
     ) -> Result<CodeSyncReport, MemoryError> {
+        self.sync_code_vectors_with(actor, project_id, repo_id, &EmbedOptions::default(), None)
+            .await
+    }
+
+    /// Variante de [`Self::sync_code_vectors`] avec plafonds (taille de lot, débit) et suivi
+    /// d'avancement (pause, reprise, annulation) pour les jobs de réindexation V1.9.0.
+    pub async fn sync_code_vectors_with(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        repo_id: &str,
+        opts: &EmbedOptions,
+        tracker: Option<&RepoTracker>,
+    ) -> Result<CodeSyncReport, MemoryError> {
         let pack = self.require_pack(project_id)?;
         let embedder = EmbeddingClient::from_profile(pack.inference.code_embeddings.clone())?;
         if !embedder.is_enabled() {
@@ -671,9 +746,15 @@ impl MemoryEngine {
         let mut last_id = 0_i64;
         let mut vector_size = pack.inference.code_embeddings.dimensions.unwrap_or(0);
         let mut collection_ensured = false;
+        let mut limiter = RateLimiter::new(opts.rate_per_minute);
+        let batch_size = opts.batch_size.clamp(1, 256);
+        if let Some(t) = tracker {
+            let pending = self.count_symbols_to_embed(project_id, repo_id, model_switched)?;
+            t.set_phase(ReindexPhase::Embeddings, pending);
+        }
 
-        // Pagination bornée (max 40 pages x 500 = 20 000 symboles, empreinte RAM constante D015)
-        for _ in 0..40 {
+        // Pagination bornée (pages de 500 symboles, empreinte RAM constante D015)
+        for _ in 0..opts.max_pages.max(1) {
             let symbols =
                 self.load_symbols_to_embed_page(project_id, repo_id, model_switched, last_id)?;
             if symbols.is_empty() {
@@ -686,7 +767,11 @@ impl MemoryEngine {
             let mut points = Vec::with_capacity(symbols.len());
             let mut id_pairs: Vec<(i64, String)> = Vec::with_capacity(symbols.len());
 
-            for batch in symbols.chunks(EMBED_BATCH_SIZE) {
+            for batch in symbols.chunks(batch_size) {
+                if let Some(t) = tracker {
+                    t.check_async().await.map_err(interrupted)?;
+                }
+                limiter.wait().await;
                 let texts: Vec<String> = batch
                     .iter()
                     .map(|s| {
@@ -761,6 +846,9 @@ impl MemoryEngine {
             })?;
 
             total_synced += id_pairs.len();
+            if let Some(t) = tracker {
+                t.set_done(total_synced);
+            }
             if symbols.len() < 500 {
                 break;
             }
@@ -779,6 +867,9 @@ impl MemoryEngine {
         }
 
         if collection_ensured {
+            if let Some(t) = tracker {
+                t.set_phase(ReindexPhase::Switch, 0);
+            }
             self.qdrant
                 .switch_alias_atomic(&alias, &active_collection)
                 .await?;
@@ -1167,6 +1258,28 @@ impl MemoryEngine {
                 .optional()
                 .map_err(StorageError::from)?;
             Ok(row)
+        })
+    }
+
+    /// Nombre de symboles qu'un passage doit vectoriser (pour la barre d'avancement).
+    fn count_symbols_to_embed(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+        force_all: bool,
+    ) -> Result<usize, MemoryError> {
+        let sql = if force_all {
+            "SELECT COUNT(1) FROM code_symbols
+             WHERE project_id = ?1 AND repo_id = ?2 AND kind != 'module'"
+        } else {
+            "SELECT COUNT(1) FROM code_symbols
+             WHERE project_id = ?1 AND repo_id = ?2 AND kind != 'module' AND qdrant_point_id IS NULL"
+        };
+        self.db.with_conn(|conn| {
+            let n: i64 = conn
+                .query_row(sql, params![project_id, repo_id], |r| r.get(0))
+                .map_err(StorageError::from)?;
+            Ok(usize::try_from(n).unwrap_or(0))
         })
     }
 

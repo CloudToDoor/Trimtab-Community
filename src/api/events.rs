@@ -45,6 +45,10 @@ pub struct LiveEvent {
     pub entity_id: Option<String>,
     pub actor: String,
     pub ts_ms: u64,
+    /// Charge utile facultative (V1.9.0 : avancement d'une réindexation), pour que l'UI se mette
+    /// à jour sans recharger toutes ses données.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl LiveEvent {
@@ -67,7 +71,15 @@ impl LiveEvent {
             entity_id: entity_id.map(str::to_string),
             actor: actor.to_string(),
             ts_ms,
+            data: None,
         }
+    }
+
+    /// Ajoute une charge utile à l'événement.
+    #[must_use]
+    pub fn with_data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
     }
 }
 

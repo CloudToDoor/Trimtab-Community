@@ -1425,14 +1425,16 @@ export class ObsidianGraphExplorer {
     const project = this.getProject();
     if (!project || !repoId) return;
     if (btn) btn.disabled = true;
-    this.toast(`Ré-indexation de « ${repoId} » en cours…`, "info");
     try {
-      const rep = await this.api(`/v1/projects/${encodeURIComponent(project)}/graph/reindex`, {
+      // V1.9.0 : le serveur répond tout de suite avec un job ; l'avancement arrive par le flux SSE
+      // et le graphe se recharge à la fin du job.
+      const job = await this.api(`/v1/projects/${encodeURIComponent(project)}/graph/reindex`, {
         method: "POST",
         body: JSON.stringify({ repo_id: repoId }),
       });
-      this.toast(`Dépôt « ${repoId} » ré-indexé (${plural(rep.symbols_indexed ?? 0, "symbole", "symboles")})`, "ok");
-      await this.load(true);
+      this.toast(job.already_running
+        ? `Une réindexation est déjà en cours (${job.job_id})`
+        : `Réindexation de « ${repoId} » lancée`, job.already_running ? "info" : "ok");
       this.onReindexed();
     } catch (err) {
       this.toast(err.message, "err");
@@ -1446,14 +1448,14 @@ export class ObsidianGraphExplorer {
     if (!project) return;
     const btn = document.getElementById("gxBtnReindexAll");
     if (btn) btn.disabled = true;
-    this.toast("Ré-indexation complète de tous les dépôts actifs…", "info");
     try {
-      const batch = await this.api(`/v1/projects/${encodeURIComponent(project)}/graph/reindex`, {
+      const job = await this.api(`/v1/projects/${encodeURIComponent(project)}/graph/reindex`, {
         method: "POST",
         body: JSON.stringify({ all: true }),
       });
-      this.toast(`Ré-indexation terminée : ${batch.succeeded}/${batch.total_repos} ${batch.total_repos > 1 ? "dépôts" : "dépôt"} OK`, "ok");
-      await this.load(true);
+      this.toast(job.already_running
+        ? `Une réindexation est déjà en cours (${job.job_id})`
+        : `Réindexation de ${plural((job.repo_ids || []).length, "dépôt", "dépôts")} lancée`, job.already_running ? "info" : "ok");
       this.onReindexed();
     } catch (err) {
       this.toast(err.message, "err");

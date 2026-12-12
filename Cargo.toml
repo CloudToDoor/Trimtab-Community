@@ -1,6 +1,6 @@
 [package]
 name = "trimtab"
-version = "1.8.1"
+version = "1.9.0"
 edition = "2021"
 description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -23,6 +23,7 @@ futures-core = "0.3"
 hex = "0.4"
 hmac = "0.12"
 # Backend cryptographique en Rust pur : aucune chaîne de compilation C supplémentaire.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

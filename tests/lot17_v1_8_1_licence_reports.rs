@@ -275,7 +275,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names.len(), 44, "catalogue MCP : {names:?}");
+    assert_eq!(names.len(), 46, "catalogue MCP : {names:?}");
     for expected in [
         "report_trimtab_issue",
         "confirm_trimtab_report",
@@ -709,8 +709,8 @@ async fn the_interface_is_hardened_and_ships_the_v1_8_1_experience() {
 
     // Accueil refermable et décrit, détail d'un rapport, vue Licence & confiance.
     for marker in [
-        "/assets/experience.css?v=1.8.1",
-        "/assets/experience.js?v=1.8.1",
+        "/assets/experience.css?v=1.9.0",
+        "/assets/experience.js?v=1.9.0",
         "id=\"onboardingDialog\" aria-labelledby=\"onbTitle\" aria-describedby=\"onbLead\"",
         "id=\"onbClose\"",
         "id=\"onbProgress\" aria-live=\"polite\"",

@@ -1,5 +1,6 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -7,8 +8,9 @@ use serde_json::{json, Value};
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::memory_handlers::map_memory_error;
 use crate::api::AppState;
+use crate::codegraph::reindex_jobs::StartJobRequest;
 use crate::codegraph::{
-    parse_csv_filter, CodeGraphError, GraphNetworkFilter, ReindexRepoCmd, SymbolSearchFilter,
+    parse_csv_filter, CodeGraphError, GraphNetworkFilter, JobTrigger, SymbolSearchFilter,
     DEFAULT_NETWORK_LIMIT_NODES,
 };
 
@@ -32,6 +34,11 @@ pub fn map_codegraph_error(err: CodeGraphError) -> ApiErrorResponse {
 pub struct ReindexBody {
     #[serde(default)]
     pub all: bool,
+    /// Attendre la fin du job avant de répondre (scripts, essais).
+    #[serde(default)]
+    pub wait: bool,
+    #[serde(default)]
+    pub wait_timeout_secs: Option<u64>,
     #[serde(default)]
     pub repo_id: Option<String>,
     #[serde(default)]
@@ -140,84 +147,40 @@ const fn default_depth() -> usize {
     2
 }
 
+/// `POST /v1/projects/{project_id}/graph/reindex` : lance un job de réindexation en tâche de
+/// fond et répond aussitôt (202, `job_id`). Avec `wait: true`, attend la fin du job (200).
 pub async fn reindex_repo(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<String>,
     Json(body): Json<ReindexBody>,
-) -> Result<Json<Value>, ApiErrorResponse> {
+) -> Result<Response, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    let cg = state.codegraph.clone();
-
-    if body.all {
-        let project_id_cl = project_id.clone();
-        let actor_cl = actor.clone();
-        let mut batch =
-            tokio::task::spawn_blocking(move || cg.reindex_all_enabled(&actor_cl, &project_id_cl))
-                .await
-                .map_err(|e| {
-                    map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string())))
-                })?
-                .map_err(map_codegraph_error)?;
-
-        for rep in &mut batch.reports {
-            let (sync_rep, sync_warn) = state
-                .memory
-                .sync_code_vectors_if_enabled(&actor, &project_id, &rep.repo_id)
-                .await;
-            rep.vector_sync = sync_rep;
-            rep.vector_sync_warning = sync_warn;
-        }
-        state.emit_event(
-            project_id,
-            "codegraph",
-            "codegraph_reindexed_all",
-            None,
-            &actor.actor,
-        );
-        return Ok(Json(json!(batch)));
-    }
-
-    let Some(repo_id) = body.repo_id.filter(|s| !s.trim().is_empty()) else {
-        return Err(map_codegraph_error(CodeGraphError::InvalidInput(
-            "fournissez 'repo_id' ou 'all: true'".to_string(),
-        )));
+    let repo_id = if body.all {
+        None
+    } else {
+        let Some(repo_id) = body.repo_id.filter(|s| !s.trim().is_empty()) else {
+            return Err(map_codegraph_error(CodeGraphError::InvalidInput(
+                "fournissez 'repo_id' ou 'all: true'".to_string(),
+            )));
+        };
+        Some(repo_id)
     };
-
-    let project_id_cl = project_id.clone();
-    let repo_id_cl = repo_id.clone();
-    let actor_cl = actor.clone();
-    let mut report = tokio::task::spawn_blocking(move || {
-        cg.reindex_configured_repo(
-            &actor_cl,
-            ReindexRepoCmd {
-                project_id: project_id_cl,
-                repo_id: repo_id_cl,
-                clone_url: body.clone_url,
-                branch: body.branch,
-                auth_token_env: body.auth_token_env,
-            },
-        )
-    })
+    crate::api::reindex_handlers::start_job_response(
+        &state,
+        &actor,
+        StartJobRequest {
+            project_id,
+            repo_id,
+            clone_url: body.clone_url,
+            branch: body.branch,
+            auth_token_env: body.auth_token_env,
+            trigger: JobTrigger::from_actor(&actor),
+        },
+        body.wait,
+        body.wait_timeout_secs,
+    )
     .await
-    .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
-    .map_err(map_codegraph_error)?;
-
-    let (sync_rep, sync_warn) = state
-        .memory
-        .sync_code_vectors_if_enabled(&actor, &project_id, &repo_id)
-        .await;
-    report.vector_sync = sync_rep;
-    report.vector_sync_warning = sync_warn;
-
-    state.emit_event(
-        project_id,
-        "codegraph",
-        "codegraph_reindexed",
-        Some(&repo_id),
-        &actor.actor,
-    );
-    Ok(Json(json!(report)))
 }
 
 pub async fn search_symbols(

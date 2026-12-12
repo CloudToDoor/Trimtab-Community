@@ -205,71 +205,79 @@ async fn execute_tool(
             Ok(json!({ "items": items }))
         }
         "graph_reindex" => {
+            // V1.9.0 : réponse immédiate avec un job_id, travail en tâche de fond (le client MCP
+            // n'expire plus et le serveur reste disponible).
             let project_id = req_str(args, "project_id")?.to_string();
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
-            let cg = state.codegraph.clone();
-            let actor_owned = actor.clone();
-            if all {
-                let project_id_cl = project_id.clone();
-                let mut batch = tokio::task::spawn_blocking(move || {
-                    cg.reindex_all_enabled(&actor_owned, &project_id_cl)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                for rep in &mut batch.reports {
-                    let (sync_rep, sync_warn) = state
-                        .memory
-                        .sync_code_vectors_if_enabled(actor, &project_id, &rep.repo_id)
-                        .await;
-                    rep.vector_sync = sync_rep;
-                    rep.vector_sync_warning = sync_warn;
-                }
-                state.emit_event(
-                    project_id,
-                    "codegraph",
-                    "codegraph_reindexed_all",
-                    None,
-                    &actor.actor,
-                );
-                Ok(json!(batch))
+            let repo_id = if all {
+                None
             } else {
-                let repo_id = req_str(args, "repo_id")?.to_string();
-                let clone_url = opt_str(args, "clone_url").map(str::to_string);
-                let branch = opt_str(args, "branch").map(str::to_string);
-                let token_env = opt_str(args, "auth_token_env").map(str::to_string);
-                let project_id_cl = project_id.clone();
-                let repo_id_cl = repo_id.clone();
-                let mut report = tokio::task::spawn_blocking(move || {
-                    cg.reindex_configured_repo(
-                        &actor_owned,
-                        crate::codegraph::ReindexRepoCmd {
-                            project_id: project_id_cl,
-                            repo_id: repo_id_cl,
-                            clone_url,
-                            branch,
-                            auth_token_env: token_env,
-                        },
-                    )
-                })
-                .await
-                .map_err(|e| e.to_string())?
+                Some(req_str(args, "repo_id")?.to_string())
+            };
+            let outcome = state
+                .reindex
+                .start(
+                    actor,
+                    crate::codegraph::reindex_jobs::StartJobRequest {
+                        project_id,
+                        repo_id,
+                        clone_url: opt_str(args, "clone_url").map(str::to_string),
+                        branch: opt_str(args, "branch").map(str::to_string),
+                        auth_token_env: opt_str(args, "auth_token_env").map(str::to_string),
+                        trigger: crate::codegraph::JobTrigger::from_actor(actor),
+                    },
+                )
                 .map_err(|e| e.to_string())?;
-                let (sync_rep, sync_warn) = state
-                    .memory
-                    .sync_code_vectors_if_enabled(actor, &project_id, &repo_id)
-                    .await;
-                report.vector_sync = sync_rep;
-                report.vector_sync_warning = sync_warn;
-                state.emit_event(
-                    project_id,
-                    "codegraph",
-                    "codegraph_reindexed",
-                    Some(&repo_id),
-                    &actor.actor,
-                );
-                Ok(json!(report))
+            Ok(json!({
+                "job_id": outcome.job.job_id,
+                "already_running": outcome.already_running,
+                "status": outcome.job.status,
+                "repo_ids": outcome.job.repo_ids,
+                "next": "suivre l'avancement avec graph_reindex_status(job_id) ; annuler avec graph_reindex_cancel(job_id)"
+            }))
+        }
+        "graph_reindex_status" => {
+            let job_id = req_str(args, "job_id")?;
+            let job = state
+                .reindex
+                .get(job_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("job de réindexation introuvable : '{job_id}'"))?;
+            let detailed = args
+                .get("detailed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(if detailed {
+                json!(job)
+            } else {
+                json!(job.compact())
+            })
+        }
+        "graph_reindex_cancel" => {
+            let job_id = req_str(args, "job_id")?;
+            let job = state
+                .reindex
+                .get(job_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("job de réindexation introuvable : '{job_id}'"))?;
+            if job.actor != actor.actor && !state.licensing.is_admin(actor) {
+                return Err("seul l'auteur du job ou un administrateur peut l'annuler".to_string());
             }
+            let snap = state.reindex.cancel(job_id).ok_or_else(|| {
+                format!(
+                    "le job '{job_id}' n'est plus actif (statut : {})",
+                    job.status.as_str()
+                )
+            })?;
+            crate::api::reindex_handlers::audit(
+                state,
+                actor,
+                &snap.project_id,
+                job_id,
+                "reindex_cancel_requested",
+                &json!({ "job_id": job_id, "via": "mcp" }),
+            );
+            Ok(json!({ "job_id": job_id, "cancel_requested": true, "status": snap.status }))
         }
         "graph_search" => {
             let project_id = req_str(args, "project_id")?;
@@ -1304,7 +1312,7 @@ pub(crate) fn tools_catalog() -> Value {
         },
         {
             "name": "graph_reindex",
-            "description": "Ré-indexe le graphe AST d'un dépôt déclaré dans repos.yaml (`repo_id`) ou de tous les dépôts activés (`all: true`).",
+            "description": "Lance en tâche de fond la ré-indexation du graphe AST (et des vecteurs) d'un dépôt déclaré dans repos.yaml (`repo_id`) ou de tous les dépôts activés (`all: true`). Répond tout de suite avec un job_id ; suivre avec graph_reindex_status.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1315,6 +1323,29 @@ pub(crate) fn tools_catalog() -> Value {
                     "clone_url": { "type": "string" },
                     "branch": { "type": "string" },
                     "auth_token_env": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_reindex_status",
+            "description": "Avancement d'un job de réindexation : statut, phase et fichiers traités par dépôt, durée, temps restant estimé, erreurs (`detailed: true` ajoute les rapports).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["job_id"],
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "detailed": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "graph_reindex_cancel",
+            "description": "Demande l'annulation d'un job de réindexation actif (auteur du job ou administrateur) ; effective au prochain lot.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["job_id"],
+                "properties": {
+                    "job_id": { "type": "string" }
                 }
             }
         },

@@ -403,3 +403,55 @@
     .onb-dots span.on { background: Highlight; }
   }
 }
+
+/* ---------------------------------------------------------------------------------------------
+   Réindexation (V1.9.0) : pastille d'avancement de l'en-tête, détail par dépôt, administration.
+   --------------------------------------------------------------------------------------------- */
+@layer experience {
+  .reindex-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 30px; padding: 0 12px; border-radius: var(--r-pill);
+    border: 1px solid var(--gold-line); background: var(--gold-bg); color: var(--text);
+    font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .reindex-pill[hidden] { display: none; }
+  .reindex-pill.paused { border-color: var(--line2); background: var(--panel2); }
+  .reindex-pill-pct { font-variant-numeric: tabular-nums; color: var(--gold); }
+  .reindex-meter {
+    position: relative; display: inline-block; width: 72px; height: 6px;
+    border-radius: var(--r-pill); background: var(--line); overflow: hidden;
+  }
+  .reindex-meter > span {
+    position: absolute; inset: 0 auto 0 0; width: 0;
+    background: linear-gradient(90deg, var(--gold), var(--purple));
+    border-radius: inherit; transition: width var(--dur) var(--ease);
+  }
+  .reindex-panel { margin-bottom: 14px; }
+  .reindex-panel.idle .reindex-repos:empty { display: none; }
+  .reindex-repos { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .reindex-repo {
+    border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px;
+    background: var(--panel2); display: flex; flex-direction: column; gap: 6px;
+  }
+  .reindex-repo .between strong { font-family: var(--mono); font-size: 12.5px; }
+  .reindex-repo .reindex-meter { width: 100%; height: 7px; }
+  .reindex-repo.failed { border-color: var(--danger); }
+  .reindex-repo .err { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+  .reindex-phase { font-size: 11px; text-transform: none; }
+  .reindex-history { margin-top: 10px; }
+  .reindex-history summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+  .reindex-history table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+  .reindex-history th, .reindex-history td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .ra-fieldset { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .ra-fieldset legend { padding: 0 6px; font-size: 12.5px; font-weight: 650; color: var(--muted); }
+  .ra-fieldset textarea { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; }
+  .ra-profiles table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .ra-profiles td, .ra-profiles th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  @media (max-width: 720px) {
+    .reindex-pill-label { display: none; }
+    .reindex-meter { width: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .reindex-meter > span { transition: none; }
+  }
+}

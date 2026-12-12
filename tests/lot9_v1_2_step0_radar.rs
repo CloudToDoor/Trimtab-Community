@@ -973,15 +973,16 @@ async fn lot5_graph_reindex_auto_syncs_qdrant_and_supports_semantic_search_filte
                 .header("content-type", "application/json")
                 .header("x-trimtab-role", "human")
                 .body(Body::from(
-                    json!({ "repo_id": "core", "clone_url": clone_url }).to_string(),
+                    json!({ "repo_id": "core", "clone_url": clone_url, "wait": true }).to_string(),
                 ))
                 .expect("req"),
         )
         .await
         .expect("resp");
     assert_eq!(reindex_resp.status(), StatusCode::OK);
-    let rep = json_body(reindex_resp).await;
-    assert_eq!(rep["files_indexed"], 2);
+    let job = json_body(reindex_resp).await;
+    let rep = &job["result"]["reports"][0];
+    assert_eq!(rep["files_indexed"], 2, "{job}");
     assert!(
         rep["vector_sync"]["symbols_synced"].as_u64().unwrap_or(0) >= 2,
         "graph/reindex doit synchroniser les vecteurs Qdrant automatiquement : {rep}"

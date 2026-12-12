@@ -1,5 +1,5 @@
 /* ============================================================================
-   Trimtab V1.8.1 — Application Web Modulaire (ES Module, zéro CDN)
+   Trimtab V1.9.0 — Application Web Modulaire (ES Module, zéro CDN)
    Top Layer natif (<dialog> + [popover]), Responsive fluide & OIDC profils
    ============================================================================ */
 import { ObsidianGraphExplorer } from "/assets/graph-explorer.js";
@@ -1042,6 +1042,9 @@ function connectLiveEvents() {
     flashLiveBadge();
     let payload = null;
     try { payload = JSON.parse(e.data); } catch {}
+    // Avancement de réindexation : mise à jour locale sans recharger les données (V1.9.0).
+    if (payload?.action === "codegraph_reindex_progress") { reindexOnEvent(payload); return; }
+    if (payload?.action === "codegraph_reindex_finished") reindexOnEvent(payload);
     scheduleLiveRefresh(payload);
   });
   es.addEventListener("resync", () => {
@@ -1119,6 +1122,8 @@ async function refreshAll(opts = {}) {
     updateOidcUiState();
     renderAll();
     loadDesignSummary().catch(() => {});
+    loadReindexJobs().catch(() => {});
+    if (state.view === "projects") loadReindexAdmin().catch(() => {});
     if (state.view !== "radar") loadRadarBadge().catch(() => {});
     if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
       const sheetOpen = Boolean($("taskInspectorPanel")?.open);
@@ -2995,15 +3000,18 @@ $("btnTriggerReindex").addEventListener("click", async () => {
   const repo_id = $("reindexRepoId").value.trim();
   const clone_url = $("reindexUrl").value.trim();
   if (!repo_id || !clone_url) { toast("repo_id et URL Git requis", "err"); return; }
-  $("reindexOutput").textContent = "Indexation en cours…";
+  $("reindexOutput").textContent = "Lancement…";
   try {
-    const rep = await api(`/v1/projects/${encodeURIComponent(state.project)}/graph/reindex`, {
+    const job = await api(`/v1/projects/${encodeURIComponent(state.project)}/graph/reindex`, {
       method: "POST",
       body: JSON.stringify({ repo_id, clone_url, branch: $("reindexBranch").value.trim() || null, auth_token_env: $("reindexTokenEnv").value.trim() || null })
     });
-    $("reindexOutput").textContent = `Indexé : ${plural(rep.files_indexed, "fichier", "fichiers")}, ${plural(rep.symbols_indexed, "symbole", "symboles")}, ${plural(rep.edges_indexed, "lien", "liens")}.`;
-    toast("Graphe ré-indexé", "ok");
-    await refreshAll();
+    // V1.9.0 : réponse immédiate avec un job ; l'avancement s'affiche dans le panneau Réindexation.
+    $("reindexOutput").textContent = job.already_running
+      ? `Un job est déjà en cours (${job.job_id}) : suivez-le dans le panneau Réindexation.`
+      : `Job ${job.job_id} lancé : suivez l'avancement dans le panneau Réindexation.`;
+    toast(job.already_running ? "Une réindexation est déjà en cours" : "Réindexation lancée", job.already_running ? "info" : "ok");
+    await loadReindexJobs();
   } catch (e) { $("reindexOutput").textContent = `Erreur : ${e.message}`; toast(e.message, "err"); }
 });
 
@@ -3442,6 +3450,302 @@ async function bootstrapAuthenticatedApp() {
     if (!(err instanceof OidcUnauthorizedError)) toast(`Erreur initialisation : ${err.message}`, "err");
   }
 }
+
+/* ---------------- Réindexation (V1.9.0) ----------------
+   Pastille d'avancement de l'en-tête, détail par dépôt (Graphe & Vecteurs) et administration
+   (Projets & Setup). Mises à jour en direct par les événements SSE `codegraph_reindex_progress`
+   (aucun sondage) ; un rechargement complet n'a lieu qu'au début et à la fin d'un job. */
+const REINDEX_PHASE_LABEL = {
+  pending: "en attente", clone: "clone", parse: "analyse AST", embeddings: "embeddings",
+  switch: "bascule Qdrant", done: "terminé", failed: "en échec", cancelled: "annulé"
+};
+const REINDEX_STATUS_LABEL = {
+  queued: "en file", running: "en cours", paused: "en pause", succeeded: "réussi",
+  partial: "partiel", failed: "en échec", cancelled: "annulé", interrupted: "interrompu"
+};
+const REINDEX_TRIGGER_LABEL = { human: "humain", agent: "agent", schedule: "planification", model_change: "changement de modèle" };
+const reindexState = { active: null, history: [], settings: null, canAdmin: false, project: null };
+
+function fmtDurationMs(ms) {
+  const s = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return `${m} min ${String(r).padStart(2, "0")} s`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
+
+function pct(ratio) { return `${Math.round(Math.min(1, Math.max(0, Number(ratio || 0))) * 100)} %`; }
+
+function reindexStatusBadgeClass(status) {
+  return { running: "accent", queued: "", paused: "warn", succeeded: "ok", partial: "warn", failed: "err", cancelled: "", interrupted: "warn" }[status] || "";
+}
+
+function reindexIsActive(job) { return job && ["queued", "running", "paused"].includes(job.status); }
+
+function renderReindexPill() {
+  const job = reindexState.active;
+  const pill = $("reindexPill");
+  if (!pill) return;
+  if (!reindexIsActive(job)) { pill.hidden = true; return; }
+  pill.hidden = false;
+  pill.classList.toggle("paused", job.status === "paused");
+  const done = (job.repos || []).filter(r => ["done", "failed", "cancelled"].includes(r.phase)).length;
+  const eta = job.eta_seconds != null ? ` · ${fmtDurationMs(job.eta_seconds * 1000)} restantes` : "";
+  $("reindexPillLabel").textContent = job.status === "paused"
+    ? "Réindexation en pause"
+    : `Réindexation ${done}/${(job.repos || []).length}${eta}`;
+  $("reindexPillPct").textContent = pct(job.progress_ratio);
+  $("reindexPillBar").style.width = pct(job.progress_ratio).replace(" ", "");
+  pill.setAttribute("aria-label", `Réindexation ${REINDEX_STATUS_LABEL[job.status] || job.status}, ${pct(job.progress_ratio)}`);
+}
+
+function renderReindexRepos() {
+  const job = reindexState.active || reindexState.history[0] || null;
+  const panel = $("reindexPanel");
+  if (!panel) return;
+  const badge = $("reindexStatusBadge");
+  if (!job) {
+    badge.className = "badge";
+    badge.textContent = "aucun job";
+    $("reindexSummary").textContent = "";
+    $("reindexRepos").innerHTML = "";
+    panel.classList.add("idle");
+  } else {
+    panel.classList.toggle("idle", !reindexIsActive(job));
+    badge.className = `badge ${reindexStatusBadgeClass(job.status)}`;
+    badge.textContent = REINDEX_STATUS_LABEL[job.status] || job.status;
+    const parts = [
+      `${plural(job.files_done || 0, "fichier", "fichiers")} sur ${fmtNum(job.files_total || 0)}`,
+      job.duration_ms != null ? `durée ${fmtDurationMs(job.duration_ms)}` : "",
+      job.eta_seconds != null ? `reste ≈ ${fmtDurationMs(job.eta_seconds * 1000)}` : "",
+      `déclencheur : ${REINDEX_TRIGGER_LABEL[job.trigger] || job.trigger}`,
+      (job.errors || []).length ? plural(job.errors.length, "erreur", "erreurs") : ""
+    ].filter(Boolean);
+    $("reindexSummary").textContent = parts.join(" · ");
+    $("reindexRepos").innerHTML = (job.repos || []).map(r => {
+      const counter = r.phase === "embeddings"
+        ? `${fmtNum(r.symbols_done)} / ${fmtNum(r.symbols_total)} symboles`
+        : `${fmtNum(r.files_done)} / ${fmtNum(r.files_total)} fichiers`;
+      return `<div class="reindex-repo${r.phase === "failed" ? " failed" : ""}">
+        <div class="between"><strong title="${esc(r.repo_id)}">${esc(r.repo_id)}</strong>
+          <span class="badge reindex-phase ${r.phase === "done" ? "ok" : r.phase === "failed" ? "err" : ""}">${esc(REINDEX_PHASE_LABEL[r.phase] || r.phase)}</span></div>
+        <span class="reindex-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((r.ratio || 0) * 100)}" aria-label="Avancement ${esc(r.repo_id)}"><span style="width:${Math.round((r.ratio || 0) * 100)}%"></span></span>
+        <div class="meta">${counter}${r.duration_ms != null ? ` · ${fmtDurationMs(r.duration_ms)}` : ""}</div>
+        ${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+  const hist = reindexState.history;
+  $("reindexHistory").className = hist.length ? "" : "empty";
+  $("reindexHistory").innerHTML = hist.length ? `<table>
+      <thead><tr><th>Début</th><th>Fin</th><th>Résultat</th><th>Déclencheur</th><th>Dépôts</th><th>Durée</th></tr></thead>
+      <tbody>${hist.map(j => `<tr>
+        <td title="${esc(j.started_at || j.created_at)}">${esc(fmtDateTime(j.started_at || j.created_at))}</td>
+        <td title="${esc(j.finished_at || "")}">${j.finished_at ? esc(fmtDateTime(j.finished_at)) : "—"}</td>
+        <td><span class="badge ${reindexStatusBadgeClass(j.status)}">${esc(REINDEX_STATUS_LABEL[j.status] || j.status)}</span>${(j.errors || []).length ? ` <span class="meta" title="${esc(j.errors.join("\n"))}">${plural(j.errors.length, "erreur", "erreurs")}</span>` : ""}</td>
+        <td>${esc(REINDEX_TRIGGER_LABEL[j.trigger] || j.trigger)} <span class="meta">${esc(j.actor)}</span></td>
+        <td>${(j.repo_ids || []).length}</td>
+        <td>${j.duration_ms != null ? fmtDurationMs(j.duration_ms) : "—"}</td>
+      </tr>`).join("")}</tbody></table>` : "Aucun job enregistré.";
+}
+
+function renderReindexControls() {
+  const job = reindexState.active;
+  const can = reindexState.canAdmin;
+  const active = reindexIsActive(job);
+  const set = (id, enabled) => { const el = $(id); if (el) el.disabled = !enabled; };
+  set("raBtnStart", can && !active);
+  set("raBtnStartRepo", can && !active);
+  set("raRepoSelect", can && !active);
+  set("raBtnPause", can && active && job.status !== "paused");
+  set("raBtnResume", can && active && job.status === "paused");
+  set("raBtnCancel", can && active);
+  set("raBtnSave", can);
+  set("raBtnTestEmbed", can);
+  for (const id of ["raSchedEnabled", "raSchedStart", "raSchedEnd", "raSchedTz", "raReembed", "raCpu", "raParallel", "raBatch", "raEmbedBatch", "raRate", "raTimeout", "raInclude", "raExclude", "raBranches", "raIgnore"]) set(id, can);
+  const st = $("raJobState");
+  if (st) st.textContent = active ? `Job ${job.job_id} : ${REINDEX_STATUS_LABEL[job.status]} (${pct(job.progress_ratio)})` : "Aucun job actif.";
+  const rb = $("raRoleBadge");
+  if (rb) { rb.textContent = can ? "administrateur" : "lecture seule"; rb.className = `badge ${can ? "accent" : ""}`; }
+}
+
+function renderReindexAll() {
+  renderReindexPill();
+  renderReindexRepos();
+  renderReindexControls();
+}
+
+/** Événement SSE d'avancement : mise à jour locale, sans requête. */
+function reindexOnEvent(payload) {
+  const job = payload?.data;
+  if (!job || job.project_id !== state.project) return;
+  if (reindexIsActive(job)) {
+    reindexState.active = job;
+  } else {
+    reindexState.active = null;
+    reindexState.history = [job, ...reindexState.history.filter(h => h.job_id !== job.job_id)].slice(0, 20);
+    // Fin de job : le graphe et la carte vectorielle affichés se rechargent.
+    if (state.view === "graph") {
+      if (state.graphSubTab === "network") graphExplorer?.load(true);
+      if (state.graphSubTab === "vectors") vectorMap?.load(true);
+    }
+  }
+  renderReindexAll();
+}
+
+async function loadReindexJobs() {
+  if (!state.project) return;
+  try {
+    const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/graph/reindex/jobs?limit=20`);
+    if (res.project_id !== state.project) return;
+    reindexState.active = (res.active || [])[0] || null;
+    reindexState.history = res.history || [];
+    renderReindexAll();
+  } catch (err) {
+    if (!(err instanceof OidcUnauthorizedError)) console.warn("réindexation :", err.message);
+  }
+}
+
+const linesOf = id => ($(id)?.value || "").split("\n").map(s => s.trim()).filter(Boolean);
+
+function fillReindexSettings(res) {
+  const s = res.settings || {};
+  const sch = s.schedule || {};
+  const lim = s.limits || {};
+  reindexState.settings = s;
+  reindexState.canAdmin = Boolean(res.can_admin);
+  $("raProj").textContent = res.project_id;
+  $("raSchedEnabled").checked = Boolean(sch.enabled);
+  $("raSchedStart").value = sch.window_start || "01:00";
+  $("raSchedEnd").value = sch.window_end || "06:00";
+  $("raSchedTz").value = sch.timezone || "UTC";
+  $("raReembed").value = s.reembed_on_model_change || "next_window";
+  $("raCpu").value = lim.cpu_cores ?? 0;
+  $("raParallel").value = lim.parallel_repos ?? 1;
+  $("raBatch").value = lim.batch_files ?? 64;
+  $("raEmbedBatch").value = lim.embed_batch_size ?? 16;
+  $("raRate").value = lim.embed_rate_per_minute ?? 0;
+  $("raTimeout").value = lim.repo_timeout_secs ?? 3600;
+  $("raInclude").value = (s.include_repos || []).join("\n");
+  $("raExclude").value = (s.exclude_repos || []).join("\n");
+  $("raBranches").value = Object.entries(s.branch_overrides || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+  $("raIgnore").value = (s.ignore_patterns || []).join("\n");
+  $("raSavedMeta").textContent = res.updated_at ? `Modifié le ${fmtDateTime(res.updated_at)} par ${res.updated_by || "?"}` : "Réglages par défaut.";
+  const sel = $("raRepoSelect");
+  sel.innerHTML = (res.repos || []).map(r => `<option value="${esc(r.repo_id)}">${esc(r.repo_id)}${r.codegraph_enabled ? "" : " (inactif)"}</option>`).join("");
+}
+
+function collectReindexSettings() {
+  const num = (id, d) => { const n = Number($(id).value); return Number.isFinite(n) ? n : d; };
+  const branches = {};
+  for (const line of linesOf("raBranches")) {
+    const i = line.indexOf("=");
+    if (i > 0) branches[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return {
+    schedule: {
+      enabled: $("raSchedEnabled").checked,
+      window_start: $("raSchedStart").value || "01:00",
+      window_end: $("raSchedEnd").value || "06:00",
+      timezone: $("raSchedTz").value.trim() || "UTC"
+    },
+    reembed_on_model_change: $("raReembed").value,
+    limits: {
+      cpu_cores: num("raCpu", 0), parallel_repos: num("raParallel", 1), batch_files: num("raBatch", 64),
+      embed_batch_size: num("raEmbedBatch", 16), embed_rate_per_minute: num("raRate", 0), repo_timeout_secs: num("raTimeout", 3600)
+    },
+    include_repos: linesOf("raInclude"),
+    exclude_repos: linesOf("raExclude"),
+    branch_overrides: branches,
+    ignore_patterns: linesOf("raIgnore")
+  };
+}
+
+function renderInferenceProfiles(res) {
+  const origin = res.origin || {};
+  $("raProfiles").className = "ra-profiles";
+  $("raProfiles").innerHTML = `
+    <div class="meta" style="margin-bottom:6px">Lecture seule · source du pack : <strong>${esc(origin.pack_source || "?")}</strong>${origin.file ? ` · fichier <span class="mono">${esc(origin.file)}</span>` : ""}<br>${esc(origin.note || "")}</div>
+    <table><thead><tr><th>Rôle</th><th>Protocole</th><th>Modèle</th><th>Point d'accès</th><th>Clé</th></tr></thead>
+    <tbody>${(res.profiles || []).map(p => `<tr>
+      <td>${esc(p.role)}</td>
+      <td>${p.enabled ? esc(p.protocol) : `<span class="meta">off</span>`}</td>
+      <td class="mono">${esc(p.model || "—")}${p.dimensions ? ` <span class="meta">${p.dimensions} dim.</span>` : ""}</td>
+      <td class="mono">${esc(p.base_url || "—")}</td>
+      <td class="mono">${esc(p.api_key_env || "—")}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+
+async function loadReindexAdmin() {
+  if (!state.project || !$("reindexAdminPanel")) return;
+  const p = encodeURIComponent(state.project);
+  try {
+    const [settings, profiles] = await Promise.all([
+      api(`/v1/admin/projects/${p}/reindex/settings`),
+      api(`/v1/admin/projects/${p}/inference/profiles`)
+    ]);
+    if (settings.project_id !== state.project) return;
+    fillReindexSettings(settings);
+    renderInferenceProfiles(profiles);
+    renderReindexControls();
+  } catch (err) {
+    if (!(err instanceof OidcUnauthorizedError)) $("raProfiles").textContent = `Erreur : ${err.message}`;
+  }
+}
+
+async function reindexAdminAction(fn, okMsg) {
+  try {
+    await fn();
+    if (okMsg) toast(okMsg, "ok");
+    await loadReindexJobs();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function initReindexUi() {
+  $("reindexPill")?.addEventListener("click", () => {
+    setView("graph");
+    $("reindexPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  const p = () => encodeURIComponent(state.project);
+  const jobId = () => reindexState.active?.job_id;
+  $("raBtnStart")?.addEventListener("click", () => reindexAdminAction(
+    () => api(`/v1/admin/projects/${p()}/reindex/jobs`, { method: "POST", body: JSON.stringify({}) }),
+    "Réindexation lancée"));
+  $("raBtnStartRepo")?.addEventListener("click", () => {
+    const repo_id = $("raRepoSelect").value;
+    if (!repo_id) return;
+    reindexAdminAction(() => api(`/v1/admin/projects/${p()}/reindex/jobs`, { method: "POST", body: JSON.stringify({ repo_id }) }),
+      `Réindexation de « ${repo_id} » lancée`);
+  });
+  for (const [id, action, msg] of [["raBtnPause", "pause", "Job en pause"], ["raBtnResume", "resume", "Job repris"], ["raBtnCancel", "cancel", "Annulation demandée"]]) {
+    $(id)?.addEventListener("click", () => {
+      const id2 = jobId();
+      if (!id2) return;
+      if (action === "cancel" && !confirm("Annuler la réindexation en cours ? Les fichiers déjà écrits sont conservés.")) return;
+      reindexAdminAction(() => api(`/v1/admin/reindex/jobs/${encodeURIComponent(id2)}/${action}`, { method: "POST" }), msg);
+    });
+  }
+  $("raBtnSave")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/v1/admin/projects/${p()}/reindex/settings`, { method: "PUT", body: JSON.stringify(collectReindexSettings()) });
+      fillReindexSettings(res);
+      renderReindexControls();
+      toast("Réglages de réindexation enregistrés", "ok");
+    } catch (e) { toast(e.message, "err"); }
+  });
+  $("raBtnTestEmbed")?.addEventListener("click", async () => {
+    const out = $("raEmbedResult");
+    out.textContent = "Essai en cours…";
+    try {
+      const r = await api(`/v1/admin/projects/${p()}/reindex/test-embeddings`, { method: "POST" });
+      out.textContent = r.ok
+        ? `OK · ${r.latency_ms} ms · ${r.dimensions} dimensions · ${r.model || ""}`
+        : `Échec : ${r.error || "réponse vide"}${r.latency_ms != null ? ` (${r.latency_ms} ms)` : ""}`;
+    } catch (e) { out.textContent = `Erreur : ${e.message}`; }
+  });
+}
+
+initReindexUi();
 
 // Points d'accroche V1.8.1 pour les modules d'expérience (onboarding, licence & confiance).
 window.trimtab = { api, toast, setView, ready: false };

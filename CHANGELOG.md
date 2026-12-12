@@ -2,6 +2,36 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.9.0] — 2026-12-12
+
+### Corrigé
+- **Une réindexation ne bloque plus le serveur.** Auparavant, `graph_reindex` lisait, analysait et écrivait tous les fichiers d'un dépôt dans une seule transaction qui tenait le verrou de la base : l'interface, le MCP et `/healthz` restaient muets jusqu'à la fin.
+  - Lecture, empreinte SHA-256 et analyse AST se font hors verrou, en parallèle sur un nombre borné de fils (`IndexOptions::threads`, réglable).
+  - Les écritures passent par des lots courts (`batch_files`, 64 fichiers par défaut, 1 000 au plus) ; le verrou est relâché entre deux lots. Suppressions et résolution des liens internes sont elles aussi découpées en lots.
+  - `/healthz` ne dépend plus du verrou d'écriture : une connexion SQLite en lecture seule lui est dédiée, le mode de journal est lu une fois à l'ouverture et l'état de l'accueil se lit sans attendre.
+  - Un seul job de réindexation tourne à la fois sur l'instance, un seul par projet ; le parallélisme entre dépôts d'un job est borné (`parallel_repos`).
+
+### Ajouté
+- **Jobs de réindexation** (migration `0006_reindex_jobs.sql`) :
+  - `graph_reindex` (MCP et `POST /v1/projects/{project_id}/graph/reindex`) répond tout de suite avec un `job_id` (`202`) ; `wait: true` garde l'ancien comportement synchrone pour les scripts.
+  - Phases suivies par dépôt : clonage, analyse AST, embeddings, bascule Qdrant ; fichiers traités sur total, durée, ETA, erreurs.
+  - Historique des jobs récents (200 par projet) : début, fin, résultat, déclencheur (`human`, `agent`, `schedule`, `model_change`) et auteur.
+  - Un job resté actif lors d'un arrêt du serveur est marqué `interrupted` au redémarrage.
+  - Routes `GET /v1/projects/{project_id}/graph/reindex/jobs` et `GET …/jobs/{job_id}`.
+- **Avancement en direct** par le flux SSE existant, sans sondage : événements `codegraph_reindex_progress` (au plus un toutes les 500 ms, plus chaque changement de phase) et `codegraph_reindex_finished`.
+- **Interface** :
+  - Barre d'avancement globale dans l'en-tête, visible depuis toutes les vues.
+  - Panneau « Réindexation » dans « Graphe & Vecteurs » : phase, fichiers, durée, ETA et erreurs par dépôt, historique des jobs.
+  - Panneau d'administration dans « Projets & Setup » (administrateur seulement, chaque action auditée) : lancer, mettre en pause, reprendre ou annuler un job, relancer un seul dépôt ; planification par projet sur une fenêtre de nuit (fuseau IANA, fenêtre à cheval sur minuit) ; revectorisation au changement de modèle d'embeddings (immédiate, au prochain créneau, jamais) ; limites (cœurs CPU, dépôts en parallèle, taille des lots, taille des lots d'embeddings, appels par minute au moteur d'embeddings, délai maximal par dépôt) ; dépôts inclus ou exclus, branche par dépôt, motifs de fichiers ignorés ; bouton « Tester le moteur d'embeddings » (latence, dimensions) ; vue en lecture seule des profils d'inférence actifs et de leur origine (fichier `inference.yaml` du pack).
+  - Routes `GET`/`PUT /v1/admin/projects/{project_id}/reindex/settings`, `POST /v1/admin/projects/{project_id}/reindex/jobs`, `POST /v1/admin/reindex/jobs/{job_id}/{pause|resume|cancel}`, `POST /v1/admin/projects/{project_id}/reindex/test-embeddings`, `GET /v1/admin/projects/{project_id}/inference/profiles`.
+- **Supervision `/metrics`** : `trimtab_reindex_running`, `trimtab_reindex_progress_ratio{project,repo,phase}`, `trimtab_reindex_files_done`, `trimtab_reindex_files_total`, `trimtab_reindex_last_success_timestamp`, `trimtab_reindex_duration_seconds`, `trimtab_reindex_errors_total`, histogramme `trimtab_embeddings_request_duration_seconds` et compteur `trimtab_embeddings_request_errors_total`. `/healthz` indique `reindex_running`.
+- **MCP** : `graph_reindex_status(job_id)` et `graph_reindex_cancel(job_id)` (auteur du job ou administrateur, audité), **46 outils** au total.
+- Essais : lot `tests/lot18_v1_9_reindex_jobs.rs` (900 fichiers indexés pendant que `/healthz` répond en moins de 200 ms, phases SSE, droits et audit des actions d'administration, filtres de dépôts, branches et fichiers, outils MCP, test du moteur d'embeddings, planification, changement de modèle, reprise après redémarrage), essais unitaires de `/healthz` sous verrou, des motifs ignorés et des fenêtres de nuit.
+
+### Modifié
+- Dépendance ajoutée : `jiff` 0.2 (fuseaux horaires IANA embarqués) pour la planification.
+- Les lots 8 et 9 passent `wait: true` à la réindexation et lisent le rapport dans `result`.
+
 ## [1.8.1] — 2026-12-11
 
 ### Ajouté
