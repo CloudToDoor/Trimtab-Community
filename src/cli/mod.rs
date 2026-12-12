@@ -494,6 +494,17 @@ async fn run_serve(
     }
     // Version d'OpenPencil détectée une fois en tâche de fond, puis lue depuis le cache par `/healthz`.
     state.design.spawn_version_warm_up();
+    // Réindexation (V1.9.0) : jobs laissés actifs par un arrêt marqués « interrompus », puis
+    // planification (créneaux de nuit, revectorisation au changement de modèle).
+    match state.reindex.recover_after_restart() {
+        Ok(0) => {}
+        Ok(n) => warn!(
+            jobs = n,
+            "jobs de réindexation interrompus par le redémarrage"
+        ),
+        Err(err) => warn!(error = %err, "reprise de l'historique de réindexation impossible"),
+    }
+    let scheduler_handle = state.reindex.spawn_scheduler();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker_handle = if replication_poll_secs > 0 {
         let licensing = state.licensing.clone();
@@ -527,6 +538,7 @@ async fn run_serve(
             let _ = shutdown_tx.send(true);
         })
         .await?;
+    scheduler_handle.abort();
 
     if let Some(handle) = worker_handle {
         let _ = handle.await;

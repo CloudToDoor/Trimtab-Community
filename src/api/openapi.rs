@@ -164,8 +164,52 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/graph/reindex",
         &[(
             "post",
-            "Indexe incrémentalement un dépôt Git via clone éphémère",
+            "Lance la réindexation d'un dépôt ou de tous les dépôts en tâche de fond : répond tout de suite avec un job_id (202) ; wait=true attend la fin du job",
         )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/reindex/jobs",
+        &[("get", "Jobs de réindexation : job actif et historique récent (début, fin, résultat, déclencheur) (?limit=)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/reindex/jobs/{job_id}",
+        &[("get", "Détail d'un job : phase par dépôt, fichiers traités/total, durée, ETA, erreurs, rapport final")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/reindex/settings",
+        &[("get", "Réglages de réindexation du projet (planification, revectorisation, limites, dépôts, branches, motifs ignorés)"), ("put", "Enregistre les réglages de réindexation (administrateur, audité)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/reindex/jobs",
+        &[(
+            "post",
+            "Lance un job de réindexation, tout le projet ou un dépôt (administrateur, audité)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/reindex/test-embeddings",
+        &[(
+            "post",
+            "Teste le moteur d'embeddings : latence et dimensions (administrateur, audité)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/inference/profiles",
+        &[(
+            "get",
+            "Profils d'inférence actifs et leur origine (fichier du pack), en lecture seule",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/reindex/jobs/{job_id}/{action}",
+        &[("post", "Pause, reprise ou annulation d'un job (action = pause | resume | cancel ; administrateur, audité)")],
     );
     add_ops(
         &mut paths,

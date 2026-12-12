@@ -7,6 +7,8 @@ pub mod parser;
 mod parser_ext;
 pub mod pca;
 pub mod qdrant;
+pub mod reindex_jobs;
+pub mod reindex_settings;
 pub mod store;
 pub mod vector_v14;
 pub mod viz_cache;
@@ -19,7 +21,7 @@ pub use bridges::{
     RepoBridgeSummary, SemanticDriftReport, SemanticTwin, UndocumentedIsland,
 };
 pub use memory::{
-    CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
+    CodeSyncReport, EmbedOptions, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
     SemanticCodeSearchResult, VaultIndexReport, VaultListResult, VaultNoteContent, VaultNoteEntry,
     VaultSingleIndexSummary, VaultSummary,
 };
@@ -27,7 +29,13 @@ pub use network::{
     parse_csv_filter, GraphNetworkFilter, GraphNetworkResponse, NetworkEdge, NetworkNode,
     NetworkProvenance, NetworkRepoSummary, DEFAULT_NETWORK_LIMIT_NODES, MAX_NETWORK_LIMIT_NODES,
 };
-pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest, SymbolSearchFilter};
+pub use reindex_jobs::{
+    JobStatus, JobTrigger, ReindexJobManager, ReindexJobSnapshot, ReindexPhase, RepoTracker,
+};
+pub use reindex_settings::{ReembedPolicy, ReindexLimits, ReindexSchedule, ReindexSettings};
+pub use store::{
+    CodeGraphEngine, IndexOptions, ReindexRepoCmd, ReindexRequest, SymbolSearchFilter,
+};
 pub use vector_v14::{
     BeaconNeighborHit, BeaconQuery, BeaconResponse, CommunityEnrichResponse, VectorMapEdge,
     VectorMapGroup, VectorMapOutcome, VectorMapPoint, VectorMapQuery, VectorMapResponse,
@@ -198,6 +206,8 @@ pub enum CodeGraphError {
     Storage(#[from] crate::storage::StorageError),
     #[error("entrée invalide : {0}")]
     InvalidInput(String),
+    #[error("réindexation interrompue : {0}")]
+    Interrupted(String),
 }
 
 /// Symbole extrait par `tree-sitter` avant insertion en base.

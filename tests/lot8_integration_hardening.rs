@@ -822,7 +822,9 @@ repositories:
                 .method("POST")
                 .uri("/v1/projects/multi/graph/reindex")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "repo_id": "repo-one" }).to_string()))
+                .body(Body::from(
+                    json!({ "repo_id": "repo-one", "wait": true }).to_string(),
+                ))
                 .expect("req"),
         )
         .await
@@ -831,8 +833,9 @@ repositories:
     let b1: Value =
         serde_json::from_slice(&resp1.into_body().collect().await.expect("b").to_bytes())
             .expect("json");
-    assert_eq!(b1["repo_id"], "repo-one");
-    assert_eq!(b1["files_indexed"], 1);
+    assert_eq!(b1["status"], "succeeded", "{b1}");
+    assert_eq!(b1["result"]["reports"][0]["repo_id"], "repo-one");
+    assert_eq!(b1["result"]["reports"][0]["files_indexed"], 1);
 
     // 2. POST /graph/reindex avec {"all": true} -> indexe repo-one et repo-two, ignore repo-disabled
     let resp_all = app
@@ -842,7 +845,7 @@ repositories:
                 .method("POST")
                 .uri("/v1/projects/multi/graph/reindex")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "all": true }).to_string()))
+                .body(Body::from(json!({ "all": true, "wait": true }).to_string()))
                 .expect("req"),
         )
         .await
@@ -851,9 +854,9 @@ repositories:
     let ball: Value =
         serde_json::from_slice(&resp_all.into_body().collect().await.expect("b").to_bytes())
             .expect("json");
-    assert_eq!(ball["total_repos"], 2);
-    assert_eq!(ball["succeeded"], 2);
-    assert_eq!(ball["failed"], 0);
+    assert_eq!(ball["result"]["total_repos"], 2, "{ball}");
+    assert_eq!(ball["result"]["succeeded"], 2);
+    assert_eq!(ball["result"]["failed"], 0);
 
     let syms = state
         .codegraph

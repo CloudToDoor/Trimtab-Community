@@ -41,7 +41,7 @@
       <circle cx="84" cy="160" r="5" fill="#a78bfa"/>
       <text x="100" y="165" fill="#fafafa" font-size="16" font-weight="650">Agents IA et IDE</text>
       <text x="76" y="191" fill="#a3a3ab">Tout client MCP · rôle agent</text>
-      <text x="76" y="211" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">POST /mcp · 44 outils</text>
+      <text x="76" y="211" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">POST /mcp · 46 outils</text>
     </g>
     <g>
       <rect x="454" y="130" width="372" height="96" rx="16" fill="#111114" stroke="#e2bc63" stroke-opacity=".45"/>

@@ -716,10 +716,22 @@ impl LicensingEngine {
             edition: self.license.edition,
             verification: self.license.verification,
             license_status: self.license.status(),
+            // Lecture sans attente du verrou d'écriture : `/healthz` reste rapide pendant une
+            // réindexation (V1.9.0).
             onboarding_completed: self
-                .onboarding_status()
-                .map(|s| s.completed)
-                .unwrap_or(false),
+                .db
+                .read_without_waiting(|conn| {
+                    conn.query_row(
+                        "SELECT value FROM instance_settings WHERE key = ?1",
+                        [SETTING_ONBOARDING],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                })
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<OnboardingRecord>(&s).ok())
+                .is_some_and(|r| r.version == ONBOARDING_TERMS_VERSION),
         }
     }
 }

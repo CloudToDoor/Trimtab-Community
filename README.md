@@ -8,10 +8,10 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.1-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.8.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.9.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.9.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
-  <img src="https://img.shields.io/badge/MCP-44%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 44 outils">
+  <img src="https://img.shields.io/badge/MCP-46%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 46 outils">
   <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
@@ -85,6 +85,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | **5. Studio Design Local-First (V1.6.0)** | Façade MCP compacte de **9 outils `design_*`** vers [`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil) (100 % Rust, `wgpu`, fichiers `.op` Git-first), double transport Live HTTP + Headless 0 Mo RAM, `read_only` par défaut. |
 | **6. Exécution Distante Zero Trust (V1.7.0)** | Transport SSH Ed25519 durci (`*_FILE` uniquement, empreinte `known_host_fingerprint` épinglée), 3 classes (`read_only` / `write` / `privileged` `BECOME`), approbation humaine obligatoire avec `command_sha256`, TTL anti-rejeu et masquage anti-fuite des secrets. |
 | **7. Édition, licence & rapport automatique (V1.8.1)** | Éditions `personal` (gratuite) et `commercial`, feature flags liés aux droits de licence, accueil en 4 étapes accepté par un humain, rapport de bug audité (secrets et données d'infrastructure masqués), vérifié et publié avec l'identité GitHub de l'utilisateur ; une faille part uniquement en *Security Advisory* privé. |
+| **8. Réindexation suivie et administrable (V1.9.0)** | La réindexation tourne en tâche de fond sans bloquer le serveur (lots courts, `/healthz` hors verrou), avec un `job_id`, l'avancement en direct (en-tête, détail par dépôt, SSE, `/metrics`, MCP), l'historique des jobs, et une administration auditée : pause, reprise, annulation, fenêtre de nuit, limites, dépôts, branches et fichiers ignorés. |
 
 ---
 
@@ -323,7 +324,7 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (44 outils agents IA)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (46 outils agents IA)** : `http://127.0.0.1:7420/mcp`
 
 Au premier lancement, l'interface affiche l'accueil en 4 étapes (édition, conditions d'usage, rapport automatique). Un humain l'accepte une fois ; il se relit ensuite depuis la vue **Licence & confiance**.
 
@@ -377,8 +378,12 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
 
 ### C. Graphe AST + Qdrant, Catalogue de Ressources & Tech Radar
 ```bash
-# Ré-indexer tous les dépôts ayant codegraph.enabled: true
+# Ré-indexer tous les dépôts ayant codegraph.enabled: true : réponse immédiate avec un job_id (202)
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex -H "Content-Type: application/json" -d '{"all": true}'
+# Suivre le job (aussi en MCP : graph_reindex_status / graph_reindex_cancel, et en direct par le flux SSE)
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex/jobs/<job_id>"
+# Attendre la fin du job dans un script (ancien comportement synchrone)
+curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex -H "Content-Type: application/json" -d '{"all": true, "wait": true}'
 
 # Recherche AST ou sémantique filtrée (aussi en MCP : graph_search / graph_semantic_search)
 curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/search?q=token&language=rust&path_prefix=src/security/"
@@ -387,6 +392,8 @@ curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/semantic-search?q=verific
 # Scan Tech Radar en lecture seule (advisory_only: true)
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/radar/scan -H "Content-Type: application/json" -d '{}'
 ```
+
+**Réindexation suivie et administrable (V1.9.0).** Chaque réindexation est un job de fond : un seul à la fois sur l'instance, lecture et analyse hors verrou sur un nombre borné de fils, écritures en lots courts. Le serveur reste disponible pendant le travail, `/healthz` compris. L'avancement s'affiche dans l'en-tête et dans « Graphe & Vecteurs » (phase, fichiers, durée, ETA, erreurs par dépôt, historique). Dans « Projets & Setup », un administrateur lance, met en pause, reprend ou annule un job, relance un dépôt, planifie une fenêtre de nuit, choisit quand revectoriser après un changement de modèle d'embeddings, règle les limites (cœurs, lots, débit vers le moteur d'embeddings, délai), filtre dépôts, branches et fichiers, teste le moteur d'embeddings et consulte les profils d'inférence actifs. Chaque action est auditée.
 
 ### D. Inférence locale LM Studio / Ollama & gestion automatique VRAM (opt-in)
 Trimtab fonctionne 100 % sans LLM (`off`). Pour activer embeddings ou Conseiller avec un serveur local (`http://host.docker.internal:1234/v1` ou `:11434`), activez en option la gestion VRAM anti-OOM dans `packs/<projet>/inference.yaml` :
@@ -400,7 +407,7 @@ flash_attention: true      # LM Studio v1
 ### E. Temps réel SSE, Sauvegarde atomique & Monitoring Prometheus
 - **SSE temps réel** : `GET /v1/projects/{project_id}/events` (heartbeat 25 s, reconnexion auto, compatible OIDC).
 - **Sauvegarde à chaud** : `VACUUM INTO` + `PRAGMA integrity_check` + SHA-256 + instantané JSON portable (`trimtab backup` / `trimtab restore` ou `/v1/admin/backup/*`). Depuis la V1.8.1, l'instantané JSON porte aussi l'état d'instance (conditions acceptées, feature flags, rapports) ; cette section est réservée au groupe administrateur.
-- **Prometheus / VictoriaMetrics** : scrapez `GET /metrics` (`trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_code_symbols`, `trimtab_exec_runs_total`, `trimtab_sqlite_db_bytes`, etc.).
+- **Prometheus / VictoriaMetrics** : scrapez `GET /metrics` (`trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_code_symbols`, `trimtab_exec_runs_total`, `trimtab_sqlite_db_bytes`, etc.). Depuis la V1.9.0 : `trimtab_reindex_running`, `trimtab_reindex_progress_ratio{project,repo,phase}`, `trimtab_reindex_files_done` / `_total`, `trimtab_reindex_last_success_timestamp`, `trimtab_reindex_duration_seconds`, `trimtab_reindex_errors_total` et l'histogramme `trimtab_embeddings_request_duration_seconds`.
 
 ### F. Studio Design local-first OpenPencil (`ZSeven-W/openpencil` v0.9.x, MIT — V1.6.0)
 Activez `packs/<projet>/design.yaml` (modèle : `packs/default/design.example.yaml`) pour piloter vos fichiers `.op` / `.fig` via **9 outils MCP `design_*`** (`read_only: true` par défaut, confinement disque anti-traversal, double transport Live HTTP + Headless 0 Mo RAM, `record_evidence` SHA-256 automatique).

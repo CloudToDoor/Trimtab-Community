@@ -10,6 +10,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::codegraph::parser::parse_source;
+use crate::codegraph::reindex_jobs::{path_is_ignored, ReindexPhase, RepoTracker};
 use crate::codegraph::viz_cache::VizMemoryCache;
 use crate::codegraph::{
     BatchReindexReport, CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind,
@@ -23,6 +24,12 @@ use crate::storage::protocol::{clamp_limit, insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
+/// Plafond de fichiers écrits par transaction (au-delà, le verrou serait tenu trop longtemps).
+pub const MAX_BATCH_FILES: usize = 1_000;
+/// Plafond de fils d'analyse AST par dépôt.
+pub const MAX_INDEX_THREADS: usize = 64;
+/// Arêtes résolues par transaction.
+const EDGE_RESOLVE_BATCH: i64 = 2_000;
 const IGNORED_DIRS: &[&str] = &[
     ".git",
     "target",
@@ -44,6 +51,31 @@ pub struct ReindexRequest {
     pub branch: Option<String>,
     #[serde(default)]
     pub auth_token_env: Option<String>,
+}
+
+/// Plafonds d'une indexation (V1.9.0) : fils d'analyse, fichiers par transaction, motifs ignorés.
+#[derive(Debug, Clone)]
+pub struct IndexOptions {
+    pub threads: usize,
+    pub batch_files: usize,
+    pub ignore_patterns: Vec<String>,
+}
+
+impl Default for IndexOptions {
+    fn default() -> Self {
+        Self {
+            threads: default_index_threads(),
+            batch_files: 64,
+            ignore_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Fils d'analyse par défaut : la moitié des cœurs disponibles, entre 1 et 4.
+pub fn default_index_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(1)
 }
 
 /// Filtres facultatifs pour la recherche de symboles (AST SQLite et sémantique Qdrant).
@@ -90,12 +122,28 @@ impl CodeGraphEngine {
         actor: &ActorContext,
         req: &ReindexRequest,
     ) -> Result<ReindexReport, CodeGraphError> {
+        self.reindex_remote_with(actor, req, &IndexOptions::default(), None)
+    }
+
+    /// Variante de [`Self::reindex_remote`] avec plafonds (cœurs, taille de lot, motifs ignorés)
+    /// et suivi d'avancement (pause, reprise, annulation, délai) pour les jobs V1.9.0.
+    pub fn reindex_remote_with(
+        &self,
+        actor: &ActorContext,
+        req: &ReindexRequest,
+        opts: &IndexOptions,
+        tracker: Option<&RepoTracker>,
+    ) -> Result<ReindexReport, CodeGraphError> {
         if req.repo_id.trim().is_empty() || req.clone_url.trim().is_empty() {
             return Err(CodeGraphError::InvalidInput(
                 "repo_id et clone_url sont obligatoires".to_string(),
             ));
         }
         let _ = self.require_project(&req.project_id)?;
+        if let Some(t) = tracker {
+            t.set_phase(ReindexPhase::Clone, 0);
+            t.check_blocking()?;
+        }
         let ws = EphemeralWorkspace::create(&self.work_dir, &req.project_id, &req.repo_id)?;
 
         let token = match req.auth_token_env.as_deref() {
@@ -116,17 +164,24 @@ impl CodeGraphEngine {
             ws.path(),
         )?;
         let head = read_head_commit(ws.path());
-        self.reindex_directory(actor, &req.project_id, &req.repo_id, ws.path(), head)
+        self.reindex_directory_with(
+            actor,
+            &req.project_id,
+            &req.repo_id,
+            ws.path(),
+            head,
+            opts,
+            tracker,
+        )
         // `ws` est nettoyé automatiquement ici via `Drop`, succès comme erreur (D012).
     }
 
-    /// Ré-indexe un dépôt en résolvant automatiquement `clone_url`, `branch` et `token_env`
-    /// depuis `repos.yaml` lorsque `cmd.clone_url` n'est pas fourni.
-    pub fn reindex_configured_repo(
+    /// Résout `clone_url`, `branch` et `token_env` depuis `repos.yaml` lorsque `cmd.clone_url`
+    /// n'est pas fourni (utilisé par l'API, le MCP et les jobs de réindexation).
+    pub fn resolve_reindex_request(
         &self,
-        actor: &ActorContext,
         cmd: ReindexRepoCmd,
-    ) -> Result<ReindexReport, CodeGraphError> {
+    ) -> Result<ReindexRequest, CodeGraphError> {
         let trimmed_repo = cmd.repo_id.trim();
         if trimmed_repo.is_empty() {
             return Err(CodeGraphError::InvalidInput(
@@ -146,12 +201,15 @@ impl CodeGraphEngine {
         let (clone_url, branch, auth_token_env) = match explicit_url {
             Some(url) => {
                 let configured = pack.repos.find_by_id(trimmed_repo);
+                // Le jeton déclaré d'un dépôt ne part que vers l'adresse déclarée de ce dépôt.
+                let configured_token = configured
+                    .filter(|r| r.source.clone_url.trim() == url)
+                    .and_then(|r| r.source.token_env.clone());
                 (
                     url,
                     cmd.branch
                         .or_else(|| configured.and_then(|r| r.codegraph.branch.clone())),
-                    cmd.auth_token_env
-                        .or_else(|| configured.and_then(|r| r.source.token_env.clone())),
+                    cmd.auth_token_env.or(configured_token),
                 )
             }
             None => {
@@ -169,16 +227,24 @@ impl CodeGraphEngine {
             }
         };
 
-        self.reindex_remote(
-            actor,
-            &ReindexRequest {
-                project_id: cmd.project_id,
-                repo_id: trimmed_repo.to_string(),
-                clone_url,
-                branch,
-                auth_token_env,
-            },
-        )
+        Ok(ReindexRequest {
+            project_id: cmd.project_id,
+            repo_id: trimmed_repo.to_string(),
+            clone_url,
+            branch,
+            auth_token_env,
+        })
+    }
+
+    /// Ré-indexe un dépôt en résolvant automatiquement `clone_url`, `branch` et `token_env`
+    /// depuis `repos.yaml` lorsque `cmd.clone_url` n'est pas fourni.
+    pub fn reindex_configured_repo(
+        &self,
+        actor: &ActorContext,
+        cmd: ReindexRepoCmd,
+    ) -> Result<ReindexReport, CodeGraphError> {
+        let req = self.resolve_reindex_request(cmd)?;
+        self.reindex_remote(actor, &req)
     }
 
     /// Ré-indexe en lot tous les dépôts du projet ayant `codegraph.enabled: true` dans `repos.yaml`.
@@ -237,14 +303,51 @@ impl CodeGraphEngine {
         root_dir: &Path,
         head_commit: Option<String>,
     ) -> Result<ReindexReport, CodeGraphError> {
+        self.reindex_directory_with(
+            actor,
+            project_id,
+            repo_id,
+            root_dir,
+            head_commit,
+            &IndexOptions::default(),
+            None,
+        )
+    }
+
+    /// Indexation incrémentale en lots courts (V1.9.0).
+    ///
+    /// La lecture des fichiers, l'empreinte SHA-256 et l'analyse AST se font hors du verrou
+    /// SQLite, en parallèle sur `opts.threads` fils. Chaque lot de `opts.batch_files` fichiers est
+    /// écrit dans sa propre transaction, puis le verrou est rendu : le reste du serveur (API,
+    /// MCP, UI) n'attend jamais plus d'un lot. Chaque fichier est remplacé atomiquement ; un job
+    /// interrompu reprend au prochain passage grâce aux empreintes `blob_sha`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reindex_directory_with(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        repo_id: &str,
+        root_dir: &Path,
+        head_commit: Option<String>,
+        opts: &IndexOptions,
+        tracker: Option<&RepoTracker>,
+    ) -> Result<ReindexReport, CodeGraphError> {
         let pack_sha = self.require_project(project_id)?;
-        let discovered = discover_source_files(root_dir)?;
+        let mut discovered = discover_source_files(root_dir)?;
+        if !opts.ignore_patterns.is_empty() {
+            discovered.retain(|f| !path_is_ignored(&f.rel_path, &opts.ignore_patterns));
+        }
+        let total = discovered.len();
+        if let Some(t) = tracker {
+            t.set_phase(ReindexPhase::Parse, total);
+            t.check_blocking()?;
+        }
 
         let mut report = ReindexReport {
             project_id: project_id.to_string(),
             repo_id: repo_id.to_string(),
             head_commit: head_commit.clone(),
-            files_scanned: discovered.len(),
+            files_scanned: total,
             files_indexed: 0,
             files_skipped: 0,
             files_removed: 0,
@@ -254,66 +357,97 @@ impl CodeGraphEngine {
             vector_sync_warning: None,
         };
 
-        self.db.with_conn(|conn| {
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(StorageError::from)?;
+        let existing = self.db.with_conn(|conn| {
+            load_existing_file_shas(conn, project_id, repo_id).map_err(CodeGraphError::from)
+        })?;
 
-            let existing = load_existing_file_shas(&tx, project_id, repo_id)?;
-            let mut seen_paths = BTreeSet::new();
-
-            for entry in &discovered {
-                seen_paths.insert(entry.rel_path.as_str());
-                let bytes = std::fs::read(&entry.abs_path)?;
-                let sha = sha256_hex(&bytes);
-
-                if existing.get(&entry.rel_path).map(String::as_str) == Some(sha.as_str()) {
-                    report.files_skipped += 1;
-                    continue;
+        let batch = opts.batch_files.clamp(1, MAX_BATCH_FILES);
+        let threads = opts.threads.clamp(1, MAX_INDEX_THREADS);
+        let mut done = 0usize;
+        for chunk in discovered.chunks(batch) {
+            if let Some(t) = tracker {
+                t.check_blocking()?;
+            }
+            let prepared = prepare_files(chunk, &existing, threads)?;
+            let mut to_write = Vec::with_capacity(prepared.len());
+            for item in prepared {
+                match item {
+                    PreparedFile::Unchanged => report.files_skipped += 1,
+                    PreparedFile::Parsed(entry) => to_write.push(entry),
                 }
-
-                let Ok(source) = std::str::from_utf8(&bytes) else {
-                    report.files_skipped += 1;
-                    continue;
-                };
-                let parsed = parse_source(&entry.rel_path, source, entry.language)?;
-                let line_count = i64::try_from(source.lines().count()).unwrap_or(0);
-                let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);
-
-                let (syms, edges) = replace_file_graph(
-                    &tx,
-                    &FileGraphInsert {
-                        project_id,
-                        repo_id,
-                        rel_path: &entry.rel_path,
-                        language: entry.language.as_str(),
-                        blob_sha: &sha,
-                        size_bytes,
-                        line_count,
-                    },
-                    &parsed,
-                )?;
-                report.files_indexed += 1;
+            }
+            if !to_write.is_empty() {
+                let (syms, edges) = self.db.with_conn(|conn| {
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(StorageError::from)?;
+                    let mut syms = 0usize;
+                    let mut edges = 0usize;
+                    for entry in &to_write {
+                        let (s, e) = replace_file_graph(
+                            &tx,
+                            &FileGraphInsert {
+                                project_id,
+                                repo_id,
+                                rel_path: &entry.rel_path,
+                                language: entry.language,
+                                blob_sha: &entry.sha,
+                                size_bytes: entry.size_bytes,
+                                line_count: entry.line_count,
+                            },
+                            &entry.parsed,
+                        )?;
+                        syms += s;
+                        edges += e;
+                    }
+                    tx.commit().map_err(StorageError::from)?;
+                    Ok::<_, CodeGraphError>((syms, edges))
+                })?;
+                report.files_indexed += to_write.len();
                 report.symbols_indexed += syms;
                 report.edges_indexed += edges;
             }
+            done += chunk.len();
+            if let Some(t) = tracker {
+                t.set_done(done);
+            }
+        }
 
-            // Purge des fichiers supprimés du dépôt (CASCADE sur code_symbols et code_edges).
-            for old_path in existing.keys() {
-                if !seen_paths.contains(old_path.as_str()) {
+        // Purge des fichiers supprimés du dépôt (CASCADE sur code_symbols et code_edges), par lots.
+        let seen: BTreeSet<&str> = discovered.iter().map(|f| f.rel_path.as_str()).collect();
+        let removed: Vec<&String> = existing
+            .keys()
+            .filter(|p| !seen.contains(p.as_str()))
+            .collect();
+        for chunk in removed.chunks(MAX_BATCH_FILES) {
+            if let Some(t) = tracker {
+                t.check_blocking()?;
+            }
+            self.db.with_conn(|conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(StorageError::from)?;
+                for old_path in chunk {
                     tx.execute(
                         "DELETE FROM code_files WHERE project_id = ?1 AND repo_id = ?2 AND path = ?3",
                         params![project_id, repo_id, old_path],
                     )
                     .map_err(StorageError::from)?;
-                    report.files_removed += 1;
                 }
-            }
+                tx.commit().map_err(StorageError::from)?;
+                Ok::<_, CodeGraphError>(())
+            })?;
+            report.files_removed += chunk.len();
+        }
 
-            if report.files_indexed > 0 || report.files_removed > 0 {
-                resolve_internal_edge_targets(&tx, project_id, repo_id)?;
-            }
+        if report.files_indexed > 0 || report.files_removed > 0 {
+            self.resolve_internal_edge_targets_batched(project_id, repo_id, tracker)?;
+        }
 
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
             let alias = qdrant_collection_alias(project_id, "code");
             let fingerprint = head_commit.as_deref().unwrap_or("directory");
             tx.execute(
@@ -349,8 +483,61 @@ impl CodeGraphEngine {
             )?;
 
             tx.commit().map_err(StorageError::from)?;
-            Ok(report)
-        })
+            Ok::<_, CodeGraphError>(())
+        })?;
+        Ok(report)
+    }
+
+    /// Résout les cibles internes des arêtes par tranches de `EDGE_RESOLVE_BATCH` lignes, chaque
+    /// tranche dans sa propre transaction courte.
+    fn resolve_internal_edge_targets_batched(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+        tracker: Option<&RepoTracker>,
+    ) -> Result<(), CodeGraphError> {
+        let mut last_id = 0_i64;
+        loop {
+            if let Some(t) = tracker {
+                t.check_blocking()?;
+            }
+            let next = self.db.with_conn(|conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(StorageError::from)?;
+                let bounds: Option<(i64, i64, i64)> = tx
+                    .query_row(
+                        "SELECT MIN(id), MAX(id), COUNT(1) FROM (
+                            SELECT id FROM code_edges
+                            WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL AND id > ?3
+                            ORDER BY id LIMIT ?4)",
+                        params![project_id, repo_id, last_id, EDGE_RESOLVE_BATCH],
+                        |row| {
+                            Ok(match (row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?) {
+                                (Some(lo), Some(hi)) => Some((lo, hi, row.get::<_, i64>(2)?)),
+                                _ => None,
+                            })
+                        },
+                    )
+                    .map_err(StorageError::from)?;
+                let Some((lo, hi, count)) = bounds else {
+                    return Ok::<_, CodeGraphError>(None);
+                };
+                resolve_internal_edge_targets(&tx, project_id, repo_id, lo, hi)?;
+                tx.commit().map_err(StorageError::from)?;
+                Ok(Some((hi, count)))
+            })?;
+            match next {
+                Some((hi, count)) => {
+                    last_id = hi;
+                    if count < EDGE_RESOLVE_BATCH {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        Ok(())
     }
 
     /// Recherche exacte/sous-chaîne bornée sur les symboles d'un projet (fonctionne sans LLM).
@@ -760,7 +947,7 @@ fn discover_source_files(root: &Path) -> Result<Vec<DiscoveredFile>, CodeGraphEr
 }
 
 fn load_existing_file_shas(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Connection,
     project_id: &str,
     repo_id: &str,
 ) -> Result<BTreeMap<String, String>, StorageError> {
@@ -776,6 +963,81 @@ fn load_existing_file_shas(
         map.insert(path, sha);
     }
     Ok(map)
+}
+
+/// Fichier lu, comparé et analysé hors du verrou SQLite.
+enum PreparedFile {
+    Unchanged,
+    Parsed(Box<ParsedEntry>),
+}
+
+struct ParsedEntry {
+    rel_path: String,
+    language: &'static str,
+    sha: String,
+    size_bytes: i64,
+    line_count: i64,
+    parsed: crate::codegraph::ParsedFile,
+}
+
+fn prepare_one(
+    entry: &DiscoveredFile,
+    existing: &BTreeMap<String, String>,
+) -> Result<PreparedFile, CodeGraphError> {
+    let bytes = std::fs::read(&entry.abs_path)?;
+    let sha = sha256_hex(&bytes);
+    if existing.get(&entry.rel_path).map(String::as_str) == Some(sha.as_str()) {
+        return Ok(PreparedFile::Unchanged);
+    }
+    let Ok(source) = std::str::from_utf8(&bytes) else {
+        return Ok(PreparedFile::Unchanged);
+    };
+    let parsed = parse_source(&entry.rel_path, source, entry.language)?;
+    Ok(PreparedFile::Parsed(Box::new(ParsedEntry {
+        rel_path: entry.rel_path.clone(),
+        language: entry.language.as_str(),
+        sha,
+        size_bytes: i64::try_from(bytes.len()).unwrap_or(0),
+        line_count: i64::try_from(source.lines().count()).unwrap_or(0),
+        parsed,
+    })))
+}
+
+/// Prépare un lot de fichiers sur `threads` fils (parallélisme borné), en conservant l'ordre.
+fn prepare_files(
+    chunk: &[DiscoveredFile],
+    existing: &BTreeMap<String, String>,
+    threads: usize,
+) -> Result<Vec<PreparedFile>, CodeGraphError> {
+    let workers = threads.min(chunk.len());
+    if workers <= 1 {
+        return chunk.iter().map(|f| prepare_one(f, existing)).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<(usize, Result<PreparedFile, CodeGraphError>)>> =
+        std::sync::Mutex::new(Vec::with_capacity(chunk.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(file) = chunk.get(idx) else {
+                    break;
+                };
+                let outcome = prepare_one(file, existing);
+                if let Ok(mut guard) = results.lock() {
+                    guard.push((idx, outcome));
+                }
+            });
+        }
+    });
+    let mut collected = results
+        .into_inner()
+        .map_err(|_| CodeGraphError::Storage(StorageError::LockPoisoned))?;
+    if collected.len() != chunk.len() {
+        return Err(CodeGraphError::Storage(StorageError::LockPoisoned));
+    }
+    collected.sort_by_key(|(idx, _)| *idx);
+    collected.into_iter().map(|(_, r)| r).collect()
 }
 
 struct FileGraphInsert<'a> {
@@ -872,6 +1134,8 @@ fn resolve_internal_edge_targets(
     tx: &Transaction<'_>,
     project_id: &str,
     repo_id: &str,
+    min_id: i64,
+    max_id: i64,
 ) -> Result<(), StorageError> {
     tx.execute(
         "UPDATE code_edges
@@ -889,8 +1153,9 @@ fn resolve_internal_edge_targets(
                 AND s.name = code_edges.dst_target
               LIMIT 1)
          )
-         WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL",
-        params![project_id, repo_id],
+         WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4",
+        params![project_id, repo_id, min_id, max_id],
     )?;
     Ok(())
 }
@@ -902,13 +1167,21 @@ fn shallow_clone_into(
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), CodeGraphError> {
+    // Une adresse qui commence par « - » serait lue comme une option de git, et les transports
+    // « ext:: » lancent une commande arbitraire.
+    let trimmed_url = clone_url.trim();
+    if trimmed_url.starts_with('-') || trimmed_url.to_ascii_lowercase().starts_with("ext::") {
+        return Err(CodeGraphError::InvalidInput(
+            "adresse de clonage refusée (option ou transport ext::)".to_string(),
+        ));
+    }
     let mut cmd = Command::new("git");
     apply_git_http_auth(&mut cmd, clone_url, provider, token);
     cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("--branch").arg(br);
     }
-    cmd.arg(clone_url).arg(dest);
+    cmd.arg("--").arg(clone_url).arg(dest);
 
     let output = cmd.output()?;
     if !output.status.success() {
