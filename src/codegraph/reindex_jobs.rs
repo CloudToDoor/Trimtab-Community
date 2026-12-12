@@ -335,7 +335,8 @@ impl JobShared {
             i.elapsed().saturating_sub(paused)
         });
         let eta_seconds = match (st.status, active_elapsed) {
-            (JobStatus::Running, Some(el)) if (0.01..1.0).contains(&ratio) => {
+            // Une ETA calculée sur le seul clonage ou sur moins d'une seconde ne veut rien dire.
+            (JobStatus::Running, Some(el)) if (0.05..1.0).contains(&ratio) && el.as_secs() >= 1 => {
                 let remaining = el.as_secs_f64() * (1.0 - ratio) / ratio;
                 Some(f64_to_u64(remaining))
             }
@@ -733,6 +734,25 @@ impl ReindexJobManager {
             .packs
             .get(&req.project_id)
             .ok_or_else(|| CodeGraphError::ProjectNotFound(req.project_id.clone()))?;
+        // Une requête API ou MCP ne peut nommer qu'une variable de jeton déclarée dans repos.yaml :
+        // sinon n'importe quelle variable d'environnement du serveur partirait vers l'hôte choisi.
+        if let Some(env) = req
+            .auth_token_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            let declared = pack
+                .repos
+                .repositories
+                .iter()
+                .any(|r| r.source.token_env.as_deref() == Some(env));
+            if !declared {
+                return Err(CodeGraphError::InvalidInput(format!(
+                    "auth_token_env '{env}' n'est déclarée pour aucun dépôt de repos.yaml"
+                )));
+            }
+        }
         if let Some(existing) = self.active_for_project(&req.project_id) {
             return Ok(StartJobOutcome {
                 already_running: true,

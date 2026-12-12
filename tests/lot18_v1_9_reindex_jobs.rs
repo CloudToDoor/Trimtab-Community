@@ -553,7 +553,7 @@ async fn settings_filter_repos_branches_and_ignored_files() {
     assert_eq!(saved["settings"]["exclude_repos"][0], "beta");
     assert_eq!(saved["updated_by"], "alice");
 
-    let (st, read) = call(
+    let (st, _) = call(
         &fx.app,
         Method::GET,
         "/v1/admin/projects/big/reindex/settings",
@@ -561,10 +561,49 @@ async fn settings_filter_repos_branches_and_ignored_files() {
         None,
     )
     .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "réglages réservés au groupe administrateur"
+    );
+    let (st, read) = call(
+        &fx.app,
+        Method::GET,
+        "/v1/admin/projects/big/reindex/settings",
+        HUMAN,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(read["can_admin"], false);
+    assert_eq!(read["can_admin"], true);
     assert_eq!(read["settings"]["schedule"]["timezone"], "Europe/Paris");
     assert_eq!(read["repos"].as_array().map(Vec::len), Some(3));
+
+    // Une requête ne peut nommer qu'une variable de jeton déclarée dans repos.yaml, et une adresse
+    // de clonage qui ressemble à une option de git est refusée.
+    let (st, err) = call(
+        &fx.app,
+        Method::POST,
+        "/v1/projects/big/graph/reindex",
+        AGENT,
+        Some(json!({ "repo_id": "evil", "clone_url": "https://example.org/x.git", "auth_token_env": "PATH" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    let (st, job) = call(
+        &fx.app,
+        Method::POST,
+        "/v1/projects/big/graph/reindex",
+        AGENT,
+        Some(json!({ "repo_id": "evil", "clone_url": "--upload-pack=touch /tmp/x", "wait": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{job}");
+    assert_eq!(job["status"], "failed", "{job}");
+    assert!(
+        job.to_string().contains("adresse de clonage refusée"),
+        "{job}"
+    );
 
     let (st, job) = call(
         &fx.app,
@@ -767,11 +806,24 @@ async fn embeddings_probe_profiles_scheduler_model_change_and_restart_recovery()
     assert_eq!(probe["dimensions"], 6);
     assert!(probe["latency_ms"].is_u64());
 
-    let (st, profiles) = call(
+    let (st, _) = call(
         &fx.app,
         Method::GET,
         "/v1/admin/projects/big/inference/profiles",
         AGENT,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "profils réservés au groupe administrateur"
+    );
+    let (st, profiles) = call(
+        &fx.app,
+        Method::GET,
+        "/v1/admin/projects/big/inference/profiles",
+        HUMAN,
         None,
     )
     .await;
@@ -896,6 +948,8 @@ fn ui_ships_reindex_progress_and_admin_panels() {
     assert!(app.contains("codegraph_reindex_finished"));
     assert!(app.contains("/graph/reindex/jobs"));
     assert!(app.contains("/reindex/settings"));
+    // Le panneau d'administration se charge à l'ouverture de « Projets & Setup ».
+    assert!(app.contains("    loadReindexAdmin().catch(() => {});"));
     assert!(!app.contains("setInterval(loadReindexJobs"));
     // Les boutons de réindexation lisent la réponse de job, plus l'ancien rapport synchrone.
     assert!(app.contains("job.already_running"));

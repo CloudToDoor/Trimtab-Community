@@ -954,6 +954,7 @@ function setView(viewName) {
   if (viewName === "projects") {
     renderProjectsManager();
     loadQuickBootstrap(state.project).catch(() => {});
+    loadReindexAdmin().catch(() => {});
   }
 }
 
@@ -3689,7 +3690,15 @@ async function loadReindexAdmin() {
     renderInferenceProfiles(profiles);
     renderReindexControls();
   } catch (err) {
-    if (!(err instanceof OidcUnauthorizedError)) $("raProfiles").textContent = `Erreur : ${err.message}`;
+    if (err?.status === 403) {
+      // Réglages et profils d'inférence sont réservés au groupe administrateur.
+      reindexState.canAdmin = false;
+      $("raProj").textContent = state.project;
+      $("raProfiles").textContent = "Réservé au groupe administrateur.";
+      renderReindexControls();
+    } else if (!(err instanceof OidcUnauthorizedError)) {
+      $("raProfiles").textContent = `Erreur : ${err.message}`;
+    }
   }
 }
 

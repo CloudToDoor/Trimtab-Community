@@ -10,6 +10,7 @@ Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
   - Les écritures passent par des lots courts (`batch_files`, 64 fichiers par défaut, 1 000 au plus) ; le verrou est relâché entre deux lots. Suppressions et résolution des liens internes sont elles aussi découpées en lots.
   - `/healthz` ne dépend plus du verrou d'écriture : une connexion SQLite en lecture seule lui est dédiée, le mode de journal est lu une fois à l'ouverture et l'état de l'accueil se lit sans attendre.
   - Un seul job de réindexation tourne à la fois sur l'instance, un seul par projet ; le parallélisme entre dépôts d'un job est borné (`parallel_repos`).
+- **Clonage durci** : une adresse de clonage qui commence par `-` ou utilise le transport `ext::` est refusée, et l'adresse est passée à `git clone` après `--`. Une requête API ou MCP ne peut nommer qu'une variable de jeton (`auth_token_env`) déclarée dans `repos.yaml`, et le jeton déclaré d'un dépôt ne part que vers l'adresse déclarée de ce dépôt.
 
 ### Ajouté
 - **Jobs de réindexation** (migration `0006_reindex_jobs.sql`) :

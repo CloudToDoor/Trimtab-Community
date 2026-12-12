@@ -22,8 +22,8 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-core = "0.3"
 hex = "0.4"
 hmac = "0.12"
-# Backend cryptographique en Rust pur : aucune chaîne de compilation C supplémentaire.
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Backend cryptographique en Rust pur : aucune chaîne de compilation C supplémentaire.
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

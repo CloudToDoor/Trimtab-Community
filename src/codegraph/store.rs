@@ -201,12 +201,15 @@ impl CodeGraphEngine {
         let (clone_url, branch, auth_token_env) = match explicit_url {
             Some(url) => {
                 let configured = pack.repos.find_by_id(trimmed_repo);
+                // Le jeton déclaré d'un dépôt ne part que vers l'adresse déclarée de ce dépôt.
+                let configured_token = configured
+                    .filter(|r| r.source.clone_url.trim() == url)
+                    .and_then(|r| r.source.token_env.clone());
                 (
                     url,
                     cmd.branch
                         .or_else(|| configured.and_then(|r| r.codegraph.branch.clone())),
-                    cmd.auth_token_env
-                        .or_else(|| configured.and_then(|r| r.source.token_env.clone())),
+                    cmd.auth_token_env.or(configured_token),
                 )
             }
             None => {
@@ -1164,13 +1167,21 @@ fn shallow_clone_into(
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), CodeGraphError> {
+    // Une adresse qui commence par « - » serait lue comme une option de git, et les transports
+    // « ext:: » lancent une commande arbitraire.
+    let trimmed_url = clone_url.trim();
+    if trimmed_url.starts_with('-') || trimmed_url.to_ascii_lowercase().starts_with("ext::") {
+        return Err(CodeGraphError::InvalidInput(
+            "adresse de clonage refusée (option ou transport ext::)".to_string(),
+        ));
+    }
     let mut cmd = Command::new("git");
     apply_git_http_auth(&mut cmd, clone_url, provider, token);
     cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("--branch").arg(br);
     }
-    cmd.arg(clone_url).arg(dest);
+    cmd.arg("--").arg(clone_url).arg(dest);
 
     let output = cmd.output()?;
     if !output.status.success() {

@@ -84,7 +84,7 @@ pub(crate) fn audit(
 ) {
     let pack_sha = state.packs.get(project_id).map(|p| p.sha256.clone());
     let details_json = details.to_string();
-    let _ = state.db.with_conn::<(), StorageError>(|conn| {
+    let written = state.db.with_conn::<(), StorageError>(|conn| {
         let tx = conn.transaction()?;
         insert_audit(
             &tx,
@@ -101,6 +101,9 @@ pub(crate) fn audit(
         tx.commit()?;
         Ok(())
     });
+    if let Err(err) = written {
+        tracing::warn!(%project_id, %action, error = %err, "trace d'audit de réindexation non écrite");
+    }
 }
 
 /// Lance un job et répond aussitôt (202), ou attend sa fin si `wait` est vrai (200).
@@ -301,6 +304,7 @@ pub async fn get_settings(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
+    require_admin(&state, &actor)?;
     require_project(&state, &project_id)?;
     let mut out = state
         .reindex
@@ -370,6 +374,7 @@ pub async fn test_embeddings(
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
     require_admin(&state, &actor)?;
+    require_project(&state, &project_id)?;
     let probe = state
         .reindex
         .probe_embeddings(&project_id)
@@ -397,7 +402,8 @@ pub async fn inference_profiles(
     headers: HeaderMap,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_admin(&state, &actor)?;
     let pack = state
         .packs
         .get(&project_id)
