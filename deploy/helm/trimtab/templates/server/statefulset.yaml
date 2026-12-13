@@ -1,0 +1,25 @@
+{{- if .Values.enabled }}
+{{- if eq .Values.server.deploymentType "StatefulSet" }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- include "helper.labels" (dict "root" . "componentName" "server") | nindent 4 }}
+spec:
+  {{- if not .Values.server.autoscaling.enabled }}
+  replicas: {{ .Values.server.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: {{ ternary .Values.server.revisionHistoryLimit 10 (include "helper.isSet" .Values.server.revisionHistoryLimit | empty | not) }}
+  selector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 6 }}
+  serviceName: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  {{- with .Values.server.updateStrategy }}
+  updateStrategy: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    {{- include "helper.component.podTemplate" (dict "root" . "name" "server" "component" .Values.server) | nindent 4 }}
+  {{- if or .Values.server.volumeClaims .Values.server.extraVolumeClaims }}
+  volumeClaimTemplates: {{- toYaml (concat (default (list) .Values.server.volumeClaims) (default (list) .Values.server.extraVolumeClaims)) | nindent 2 }}
+  {{- end }}
+{{- end }}
+{{- end }}

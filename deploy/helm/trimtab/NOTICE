@@ -1,0 +1,13 @@
+This chart is built on the scaffold chart of This-Is-Tobi:
+  https://github.com/this-is-tobi/helm-charts/tree/main/template
+  (taken at commit aa64ba4, December 2026)
+
+The generic parts come from it and remain his work: templates/_helpers.tpl (all but the `trimtab.*`
+helpers at its end), the component templates (templates/server/, templates/qdrant/), the chart-level
+templates, values.schema.json, the structure and documentation of values.yaml and README.md.gotmpl.
+Local changes to them: the `server` and `qdrant` components and their defaults, `tpl` on the
+NetworkPolicy rules, a `qdrant.enabled` switch, and the fixes proposed upstream (deliberate zeros
+kept, `null` treated as unset by `helper.isSet`, path-less Ingress routed to the Service port).
+
+The Trimtab-specific parts (`trimtab.*` helpers, templates/validation.yaml additions, NOTES.txt,
+../test-chart.sh) are part of Trimtab, under the licence of the Trimtab repository.

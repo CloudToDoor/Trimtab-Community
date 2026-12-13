@@ -75,7 +75,8 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl git openssh-client ${extra}; \
     rm -rf /var/lib/apt/lists/*; \
-    useradd --system --create-home --home-dir /home/trimtab --uid 10001 trimtab
+    groupadd --system --gid 10001 trimtab; \
+    useradd --system --create-home --home-dir /home/trimtab --uid 10001 --gid 10001 trimtab
 
 WORKDIR /app
 COPY --from=builder /app/target/release/trimtab /usr/local/bin/trimtab

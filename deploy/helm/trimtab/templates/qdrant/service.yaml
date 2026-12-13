@@ -1,0 +1,26 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- /* Not gated on `deploymentType`: every supported kind (Deployment/StatefulSet/DaemonSet) can
+sit behind a Service, and `service.enabled` is the switch for components that take no traffic.
+This matches metrics.yaml, which is gated the same way. */ -}}
+{{- if .Values.qdrant.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+spec:
+  type: {{ .Values.qdrant.service.type | default "ClusterIP" }}
+  ports:
+  - port: {{ .Values.qdrant.service.port | default 80 }}
+    targetPort: {{ .Values.qdrant.containerPortName | default .Values.qdrant.containerPort | default 8080 }}
+    protocol: {{ .Values.qdrant.service.protocol | default "TCP" }}
+    {{- if and (eq .Values.qdrant.service.type "NodePort") .Values.qdrant.service.nodePort }}
+    nodePort: {{ .Values.qdrant.service.nodePort }}
+    {{- end }}
+    name: {{ .Values.qdrant.service.portName | default "http" }}
+  {{- if .Values.qdrant.service.extraPorts -}}
+  {{- toYaml .Values.qdrant.service.extraPorts | nindent 2 -}}
+  {{- end }}
+  selector: {{- include "helper.selectorLabels" (dict "root" . "componentName" "qdrant") | nindent 4 }}
+{{- end }}
+{{- end }}

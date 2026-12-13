@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Sauvegarde à chaud de Trimtab (SQLite VACUUM INTO, packs, export JSON)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={{ trimtab_dir }}
+ExecStart=/usr/bin/docker compose exec -T trimtab sh -ec 'trimtab backup -o "/data/backups/$(date -u +%%Y%%m%%dT%%H%%M%%SZ)"; find /data/backups -mindepth 1 -maxdepth 1 -type d -mtime +{{ trimtab_backup_keep_days | int }} -exec rm -rf -- {} +'

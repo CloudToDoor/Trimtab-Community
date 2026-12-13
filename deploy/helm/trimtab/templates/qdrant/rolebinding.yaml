@@ -1,0 +1,19 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- /* Gated on `rules` as well, exactly like role.yaml: without it, an empty `rules` list yields a
+RoleBinding whose roleRef points at a Role that was never created. */ -}}
+{{- if and .Values.qdrant.serviceAccount.enabled .Values.qdrant.serviceAccount.role.create .Values.qdrant.serviceAccount.role.rules }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .Values.qdrant.serviceAccount.name | default (include "helper.componentFullname" (dict "root" . "componentName" "qdrant")) }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

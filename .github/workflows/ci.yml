@@ -117,3 +117,45 @@ jobs:
           target: openpencil-check
           push: false
           cache-from: type=gha
+
+  # Les trois façons de déployer Trimtab from scratch, essayées pour de vrai avec l'image du commit.
+  deploy-from-scratch:
+    name: Déploiements from scratch (Compose, Helm/k3s, Ansible)
+    runs-on: ubuntu-latest
+    needs: rust-quality-and-tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Image runtime du commit (cache partagé avec docker-build)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: runtime
+          push: false
+          load: true
+          tags: trimtab:local
+          cache-from: type=gha
+
+      - name: Chart Helm — lint, rendus kubeconform, configurations refusées
+        run: bash deploy/helm/test-chart.sh
+
+      - name: Cas 1 — Compose local sans build
+        run: |
+          set -eu
+          export TRIMTAB_IMAGE=trimtab:local
+          docker compose -p essai -f deploy/compose/compose.yaml up -d --wait
+          curl -fsS http://127.0.0.1:7420/healthz | grep -q '"status":"ok"'
+          docker compose -p essai -f deploy/compose/compose.yaml exec -T trimtab trimtab doctor | tee /tmp/doctor.txt
+          grep -q "PRÊT" /tmp/doctor.txt
+          docker compose -p essai -f deploy/compose/compose.yaml exec -T trimtab trimtab backup -o /data/backups/ci
+          docker compose -p essai -f deploy/compose/compose.yaml down -v
+
+      - name: Cas 3 — chart Helm sur un k3s neuf (Pod Security restricted)
+        run: bash deploy/helm/test-e2e.sh
+
+      - name: Cas 2 — rôle Ansible sur une cible Debian neuve
+        run: bash deploy/ansible/tests/run.sh

@@ -1,0 +1,26 @@
+{{- if .Values.enabled }}
+{{- /* Not gated on `deploymentType`: every supported kind (Deployment/StatefulSet/DaemonSet) can
+sit behind a Service, and `service.enabled` is the switch for components that take no traffic.
+This matches metrics.yaml, which is gated the same way. */ -}}
+{{- if .Values.server.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server")) | nindent 4 }}
+spec:
+  type: {{ .Values.server.service.type | default "ClusterIP" }}
+  ports:
+  - port: {{ .Values.server.service.port | default 80 }}
+    targetPort: {{ .Values.server.containerPortName | default .Values.server.containerPort | default 8080 }}
+    protocol: {{ .Values.server.service.protocol | default "TCP" }}
+    {{- if and (eq .Values.server.service.type "NodePort") .Values.server.service.nodePort }}
+    nodePort: {{ .Values.server.service.nodePort }}
+    {{- end }}
+    name: {{ .Values.server.service.portName | default "http" }}
+  {{- if .Values.server.service.extraPorts -}}
+  {{- toYaml .Values.server.service.extraPorts | nindent 2 -}}
+  {{- end }}
+  selector: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 4 }}
+{{- end }}
+{{- end }}

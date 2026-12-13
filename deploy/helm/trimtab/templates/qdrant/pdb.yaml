@@ -1,0 +1,27 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- if .Values.qdrant.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+  {{- if .Values.qdrant.pdb.labels }}
+    {{- toYaml .Values.qdrant.pdb.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.qdrant.pdb.annotations }}
+  annotations: {{- toYaml .Values.qdrant.pdb.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- /* Not tested for truthiness: `maxUnavailable: 0` is a valid setting (it blocks every voluntary
+  eviction) but is falsy, so `with`/`if` would silently fall through to minAvailable. `helper.isSet`
+  counts 0 as set and an absent or null value as unset. `helper.component.validate` guarantees at
+  least one of the two is set. */ -}}
+  {{- if include "helper.isSet" .Values.qdrant.pdb.maxUnavailable }}
+  maxUnavailable: {{ .Values.qdrant.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.qdrant.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "qdrant") | nindent 6 }}
+{{- end }}
+{{- end }}

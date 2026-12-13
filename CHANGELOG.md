@@ -2,6 +2,20 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [Non publié]
+
+### Ajouté
+- **Trois déploiements from scratch, durcis par défaut et essayés de bout en bout** ([`deploy/`](deploy/README.md)) :
+  - **Essai local sans compiler** (`deploy/compose/compose.yaml`) : image publiée, repli sur un build si elle manque ; Trimtab sur `127.0.0.1` seulement, Qdrant jamais publié, systèmes de fichiers en lecture seule, aucune capacité Linux, `no-new-privileges`, télémétrie de Qdrant coupée, mémoire et journaux bornés.
+  - **Machine distante avec Ansible** (`deploy/ansible/`, rôle `trimtab`) : Debian et Ubuntu x86_64 ; Docker installé depuis le dépôt officiel après vérification de l'empreinte de sa clé ; pile durcie dans `/opt/trimtab`, secrets `ansible-vault` en `0400` montés sur `/run/secrets` ; santé et `trimtab doctor` vérifiés ; sauvegarde quotidienne par minuteur systemd ; HTTPS automatique optionnel (Caddy, Let's Encrypt). Idempotent, `ansible-lint` profil production.
+  - **Chart Helm** (`deploy/helm/trimtab`) bâti sur le gabarit de chart de [This-Is-Tobi](https://github.com/this-is-tobi/helm-charts/tree/main/template) : composants `server` (StatefulSet, PVC) et `qdrant` (désactivable au profit d'un Qdrant existant) ; Pod Security `restricted`, NetworkPolicies (Qdrant joignable des seuls pods Trimtab), aucun jeton de ServiceAccount, Service de métriques et ServiceMonitor optionnel.
+  - Tous **refusent d'exposer Trimtab sans OIDC** (Ingress, HTTPRoute, NodePort, LoadBalancer, écoute hors `127.0.0.1`, HTTPS), sauf dérogation explicite : sans OIDC, Trimtab fait confiance à l'en-tête de rôle.
+- **Essais** rejoués par la CI (job « Déploiements from scratch ») : `deploy/helm/test-chart.sh` (lint, rendus validés par kubeconform, 10 configurations refusées), `deploy/helm/test-e2e.sh` (k3s neuf, santé, MCP, métriques, NetworkPolicy, persistance, mise à niveau), `deploy/ansible/tests/run.sh` (cible Debian neuve en SSH).
+- **Publication à chaque tag** (`.github/workflows/release.yml`) : image `ghcr.io/thibautchoppy/trimtab:vX.Y.Z` avec SBOM et attestation de provenance, chart `oci://ghcr.io/thibautchoppy/charts/trimtab`.
+
+### Modifié
+- **Image** : le groupe `trimtab` a désormais le GID fixe `10001` (il valait `999`, attribué par `useradd --system`), aligné sur l'UID pour les `fsGroup` / `runAsGroup` de Kubernetes. Les volumes existants restent lisibles (propriétaire inchangé).
+
 ## [1.9.0] — 2026-12-12
 
 ### Corrigé

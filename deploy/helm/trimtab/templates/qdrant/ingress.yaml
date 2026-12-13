@@ -1,0 +1,53 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- if .Values.qdrant.ingress.enabled -}}
+{{- $fullNameApp := include "helper.componentFullname" (dict "root" . "componentName" "qdrant") -}}
+{{- $svcPortApp := .Values.qdrant.service.port -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+  {{- if .Values.qdrant.ingress.labels }}
+    {{- toYaml .Values.qdrant.ingress.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.qdrant.ingress.annotations }}
+  annotations:
+    {{- tpl (toYaml .Values.qdrant.ingress.annotations) . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.qdrant.ingress.className }}
+  ingressClassName: {{ .Values.qdrant.ingress.className }}
+  {{- end }}
+  {{- if gt (len .Values.qdrant.ingress.tls) 0 }}
+  tls:
+  {{- range .Values.qdrant.ingress.tls }}
+  - hosts:
+    {{- range .hosts }}
+    - {{ . | quote }}
+    {{- end }}
+    secretName: {{ .secretName | default (printf "%s-%s" $fullNameApp "tls") | quote }}
+  {{- end }}
+  {{- end }}
+  rules:
+  {{- range .Values.qdrant.ingress.hosts }}
+  - host: {{ .name | quote }}
+    http:
+      paths:
+      {{- range .paths }}
+      - path: {{ .path | default "/" }}
+        pathType: {{ .pathType | default "Prefix" }}
+        backend:
+          service:
+          {{- if .backend }}
+            name: {{ .backend.serviceName | default $fullNameApp }}
+            port:
+              number: {{ .backend.portNumber | default $svcPortApp }}
+          {{- else }}
+            name: {{ $fullNameApp }}
+            port:
+              number: {{ $svcPortApp }}
+          {{- end }}
+      {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

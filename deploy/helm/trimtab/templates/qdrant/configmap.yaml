@@ -1,0 +1,16 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- if or .Values.qdrant.envCm .Values.global.envCm -}}
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+data:
+  {{- if .Values.global.envCm -}}
+  {{- include "helper.env" (dict "root" . "data" .Values.global.envCm) | indent 2 }}
+  {{- end -}}
+  {{- if .Values.qdrant.envCm -}}
+  {{- include "helper.env" (dict "root" . "data" .Values.qdrant.envCm) | indent 2 }}
+  {{- end -}}
+{{- end -}}
+{{- end }}

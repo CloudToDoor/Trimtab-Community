@@ -1,0 +1,18 @@
+---
+- name: Redémarrer Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    state: restarted
+
+- name: Redéployer Trimtab
+  community.docker.docker_compose_v2:
+    project_src: "{{ trimtab_dir }}"
+    state: present
+    pull: missing
+    recreate: always
+    wait: true
+    wait_timeout: 300
+
+- name: Recharger systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true

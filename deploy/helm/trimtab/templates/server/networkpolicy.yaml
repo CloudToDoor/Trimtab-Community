@@ -1,0 +1,27 @@
+{{- if .Values.enabled }}
+{{- if .Values.server.networkPolicy.create }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server")) | nindent 4 }}
+  {{- if .Values.server.networkPolicy.labels }}
+    {{- toYaml .Values.server.networkPolicy.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.server.networkPolicy.annotations }}
+  annotations: {{- toYaml .Values.server.networkPolicy.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- /* Required: an omitted podSelector defaults to `{}`, which would apply these rules to EVERY
+  pod in the release namespace instead of just this component's pods. */}}
+  podSelector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 6 }}
+  policyTypes: {{- toYaml .Values.server.networkPolicy.policyTypes | nindent 2 }}
+  {{- with .Values.server.networkPolicy.ingress }}
+  ingress: {{- tpl (toYaml .) $ | nindent 2 }}
+  {{- end }}
+  {{- with .Values.server.networkPolicy.egress }}
+  egress: {{- tpl (toYaml .) $ | nindent 2 }}
+  {{- end }}
+{{- end }}
+{{- end }}

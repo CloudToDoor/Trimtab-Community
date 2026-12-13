@@ -1,0 +1,42 @@
+---
+- name: Refuser un système non pris en charge
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - ansible_facts['architecture'] == 'x86_64'
+    fail_msg: >-
+      Le rôle prend en charge Debian et Ubuntu en x86_64 (l'image Trimtab embarque OpenPencil,
+      publié pour x86_64 seulement). Trouvé : {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_version'] }} {{ ansible_facts['architecture'] }}.
+    quiet: true
+
+- name: Refuser une exposition sans OIDC
+  ansible.builtin.assert:
+    that:
+      - >-
+        (trimtab_bind_address == '127.0.0.1' and trimtab_tls_domain | length == 0)
+        or trimtab_oidc_issuer | length > 0
+        or trimtab_allow_exposure_without_oidc | bool
+    fail_msg: >-
+      Trimtab serait joignable hors de la cible (trimtab_bind_address={{ trimtab_bind_address }},
+      trimtab_tls_domain={{ trimtab_tls_domain | default('', true) }}) sans OIDC : il ferait alors
+      confiance à l'en-tête X-Trimtab-Role et n'importe qui pourrait agir en humain. Renseignez
+      trimtab_oidc_issuer, ou trimtab_allow_exposure_without_oidc=true si un VPN ou un proxy
+      authentifiant protège déjà l'accès.
+    quiet: true
+
+- name: Exiger une adresse de contact pour Let's Encrypt
+  ansible.builtin.assert:
+    that:
+      - trimtab_tls_domain | length == 0 or trimtab_tls_email | length > 0
+    fail_msg: "trimtab_tls_email est requis avec trimtab_tls_domain (contact Let's Encrypt)."
+    quiet: true
+
+- name: Refuser un nom de secret qui sortirait du dossier secrets/
+  ansible.builtin.assert:
+    that:
+      - item is match('^[A-Za-z0-9._-]+$')
+      - item not in ['.', '..']
+    fail_msg: "Nom de secret invalide : {{ item }}"
+    quiet: true
+  loop: "{{ trimtab_secrets.keys() | list }}"

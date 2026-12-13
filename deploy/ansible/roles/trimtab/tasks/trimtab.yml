@@ -1,0 +1,90 @@
+---
+- name: Créer le dossier de la pile
+  ansible.builtin.file:
+    path: "{{ trimtab_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# Lisibles par l'utilisateur trimtab (uid 10001) du conteneur seulement.
+- name: Créer le dossier des secrets
+  ansible.builtin.file:
+    path: "{{ trimtab_dir }}/secrets"
+    state: directory
+    owner: "10001"
+    group: "10001"
+    mode: "0500"
+
+- name: Écrire les secrets
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "{{ trimtab_dir }}/secrets/{{ item.key }}"
+    owner: "10001"
+    group: "10001"
+    mode: "0400"
+  loop: "{{ trimtab_secrets | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+  notify: Redéployer Trimtab
+
+- name: Écrire le fichier Compose
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ trimtab_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Redéployer Trimtab
+
+- name: Écrire le Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ trimtab_dir }}/Caddyfile"
+    owner: root
+    group: root
+    mode: "0644"
+  when: trimtab_tls_domain | length > 0
+  notify: Redéployer Trimtab
+
+- name: Démarrer la pile (téléchargement des images, création des volumes)
+  community.docker.docker_compose_v2:
+    project_src: "{{ trimtab_dir }}"
+    state: present
+    pull: missing
+    wait: true
+    wait_timeout: 300
+
+- name: Appliquer tout de suite un changement de la pile
+  ansible.builtin.meta: flush_handlers
+
+- name: Attendre que Trimtab réponde sain
+  ansible.builtin.command:
+    cmd: docker compose exec -T trimtab curl -fsS http://127.0.0.1:7420/healthz
+    chdir: "{{ trimtab_dir }}"
+  register: trimtab_health
+  until: trimtab_health.rc == 0
+  retries: "{{ trimtab_healthcheck_retries }}"
+  delay: "{{ trimtab_healthcheck_delay }}"
+  changed_when: false
+
+- name: Lancer l'auto-diagnostic
+  ansible.builtin.command:
+    cmd: docker compose exec -T trimtab trimtab doctor
+    chdir: "{{ trimtab_dir }}"
+  register: trimtab_doctor
+  changed_when: false
+  failed_when: "'PRÊT' not in trimtab_doctor.stdout"
+
+- name: Afficher le diagnostic et l'accès
+  ansible.builtin.debug:
+    msg:
+      - "{{ trimtab_doctor.stdout_lines | select('search', '\\[(OK|WARN|ERR)') | list }}"
+      - >-
+        {% if trimtab_tls_domain %}Trimtab : https://{{ trimtab_tls_domain }}/ (MCP : /mcp)
+        {% elif trimtab_bind_address == '127.0.0.1' %}Trimtab écoute sur 127.0.0.1 de la cible :
+        ssh -L {{ trimtab_port }}:127.0.0.1:{{ trimtab_port }}
+        {{ (ansible_user ~ '@') if ansible_user is defined else '' }}{{ ansible_host | default(inventory_hostname) }}
+        puis http://127.0.0.1:{{ trimtab_port }}/
+        {% else %}Trimtab : http://{{ ansible_host | default(inventory_hostname) }}:{{ trimtab_port }}/{% endif %}

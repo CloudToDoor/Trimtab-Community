@@ -1,0 +1,16 @@
+{{- if .Values.enabled }}
+{{- if or .Values.server.envCm .Values.global.envCm -}}
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server")) | nindent 4 }}
+data:
+  {{- if .Values.global.envCm -}}
+  {{- include "helper.env" (dict "root" . "data" .Values.global.envCm) | indent 2 }}
+  {{- end -}}
+  {{- if .Values.server.envCm -}}
+  {{- include "helper.env" (dict "root" . "data" .Values.server.envCm) | indent 2 }}
+  {{- end -}}
+{{- end -}}
+{{- end }}

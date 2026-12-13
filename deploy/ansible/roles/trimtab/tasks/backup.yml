@@ -1,0 +1,26 @@
+---
+- name: Écrire le service de sauvegarde
+  ansible.builtin.template:
+    src: trimtab-backup.service.j2
+    dest: /etc/systemd/system/trimtab-backup.service
+    mode: "0644"
+  when: trimtab_backup_enabled | bool
+  notify: Recharger systemd
+
+- name: Écrire le minuteur de sauvegarde
+  ansible.builtin.template:
+    src: trimtab-backup.timer.j2
+    dest: /etc/systemd/system/trimtab-backup.timer
+    mode: "0644"
+  when: trimtab_backup_enabled | bool
+  notify: Recharger systemd
+
+- name: Recharger systemd avant d'activer le minuteur
+  ansible.builtin.meta: flush_handlers
+
+- name: Activer le minuteur de sauvegarde
+  ansible.builtin.systemd_service:
+    name: trimtab-backup.timer
+    enabled: true
+    state: started
+  when: trimtab_backup_enabled | bool

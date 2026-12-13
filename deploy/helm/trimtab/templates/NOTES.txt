@@ -1,0 +1,70 @@
+{{- $server := include "helper.componentFullname" (dict "root" . "componentName" "server") -}}
+Release "{{ .Release.Name }}" has been deployed in namespace "{{ .Release.Namespace }}".
+
+================================================================================
+{{- if not .Values.enabled }}
+
+NOTE: `enabled` is false, so this release intentionally contains no resource.
+{{- else }}
+
+Check rollout status:
+  kubectl rollout status {{ .Values.server.deploymentType | lower }}/{{ $server }} -n {{ .Release.Namespace }} -w
+{{- if .Values.qdrant.enabled }}
+  kubectl rollout status {{ .Values.qdrant.deploymentType | lower }}/{{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }} -n {{ .Release.Namespace }} -w
+{{- end }}
+
+View all resources:
+  kubectl get all,pvc -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+Follow logs in real-time:
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ $server }} -f
+
+Self-diagnosis (SQLite, packs, Qdrant, OIDC, secrets):
+  kubectl exec -n {{ .Release.Namespace }} {{ $server }}-0 -- trimtab doctor
+
+Hot backup of the SQLite database and the packs (copied out with kubectl cp):
+  kubectl exec -n {{ .Release.Namespace }} {{ $server }}-0 -- trimtab backup --help
+{{- if .Values.server.service.enabled }}
+
+Port-forward to reach Trimtab from your machine:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ $server }} 7420:{{ .Values.server.service.port }}
+  Web UI:      http://127.0.0.1:7420/
+  MCP (agents) http://127.0.0.1:7420/mcp
+  Health:      http://127.0.0.1:7420/healthz
+{{- end }}
+{{- if not (include "trimtab.oidcConfigured" .) }}
+
+SECURITY: OIDC is not configured (TRIMTAB_OIDC_ISSUER). Trimtab then trusts the role header of
+each request, which is only safe while it is reachable through a port-forward. Configure OIDC
+before exposing it with an Ingress or an HTTPRoute.
+{{- end }}
+
+{{- if .Values.jobs }}
+
+Jobs status:
+  kubectl get jobs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+
+{{- if .Values.cronjobs }}
+
+CronJobs status:
+  kubectl get cronjobs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+
+{{- if .Values.server.ingress.enabled }}
+
+Ingress resources:
+  kubectl get ingress -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+
+{{- if .Values.server.metrics.serviceMonitor.enabled }}
+
+Metrics enabled (ServiceMonitor):
+  kubectl get servicemonitor -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+{{- end }}
+
+Documentation:
+  https://github.com/ThibautChoppy/Trimtab/tree/main/deploy/helm/trimtab
+Chart scaffold by This-Is-Tobi:
+  https://github.com/this-is-tobi/helm-charts/tree/main/template

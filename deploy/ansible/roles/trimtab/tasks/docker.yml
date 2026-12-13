@@ -1,0 +1,65 @@
+---
+- name: Installer les prérequis du dépôt Docker
+  ansible.builtin.apt:
+    # python3-debian : requis par deb822_repository.
+    name: [ca-certificates, curl, gnupg, python3-debian]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Créer le dossier des clés APT
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Télécharger la clé de signature du dépôt Docker
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Lire l'empreinte de la clé téléchargée
+  ansible.builtin.command: gpg --batch --with-colons --show-keys /etc/apt/keyrings/docker.asc
+  register: trimtab_docker_key
+  changed_when: false
+
+- name: Refuser une clé dont l'empreinte n'est pas celle de Docker
+  ansible.builtin.assert:
+    that:
+      - ('fpr:::::::::' ~ trimtab_docker_gpg_fingerprint ~ ':') in trimtab_docker_key.stdout
+    fail_msg: "La clé du dépôt Docker n'a pas l'empreinte attendue {{ trimtab_docker_gpg_fingerprint }}."
+    quiet: true
+
+- name: Déclarer le dépôt APT officiel de Docker
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [stable]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/docker.asc
+
+- name: Installer Docker Engine et le plugin Compose
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+    state: present
+    update_cache: true
+
+- name: Écrire la configuration du démon Docker
+  ansible.builtin.copy:
+    content: "{{ trimtab_docker_daemon_config | to_nice_json }}\n"
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+  when: trimtab_docker_daemon_config | length > 0
+  notify: Redémarrer Docker
+
+- name: Activer et démarrer Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Appliquer tout de suite un changement de configuration de Docker
+  ansible.builtin.meta: flush_handlers
