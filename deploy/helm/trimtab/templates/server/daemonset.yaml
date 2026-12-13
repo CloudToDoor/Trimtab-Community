@@ -1,0 +1,18 @@
+{{- if .Values.enabled }}
+{{- if eq .Values.server.deploymentType "DaemonSet" }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server")) | nindent 4 }}
+spec:
+  revisionHistoryLimit: {{ ternary .Values.server.revisionHistoryLimit 10 (include "helper.isSet" .Values.server.revisionHistoryLimit | empty | not) }}
+  selector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 6 }}
+  {{- with .Values.server.updateStrategy }}
+  updateStrategy: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    {{- include "helper.component.podTemplate" (dict "root" . "name" "server" "component" .Values.server) | nindent 4 }}
+{{- end }}
+{{- end }}

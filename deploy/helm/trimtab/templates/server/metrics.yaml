@@ -1,0 +1,23 @@
+{{- if .Values.enabled }}
+{{- if .Values.server.metrics.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server-metrics") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server-metrics")) | nindent 4 }}
+  {{- if .Values.server.metrics.service.labels }}
+    {{- toYaml .Values.server.metrics.service.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.server.metrics.service.annotations }}
+  annotations: {{- toYaml .Values.server.metrics.service.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.server.metrics.service.type | default "ClusterIP" }}
+  ports:
+  - port: {{ .Values.server.metrics.service.port }}
+    targetPort: {{ .Values.server.metrics.service.targetPort }}
+    protocol: TCP
+    name: {{ .Values.server.metrics.service.portName | default "metrics" }}
+  selector: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 4 }}
+{{- end }}
+{{- end }}

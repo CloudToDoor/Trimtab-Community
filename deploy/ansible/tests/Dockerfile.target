@@ -1,0 +1,14 @@
+# Machine cible jetable pour l'essai du rôle : Debian 12 « nue » avec systemd, SSH et sudo, comme
+# un PC du réseau local, une VM Proxmox ou un VPS fraîchement installés. Essai uniquement.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ENV container=docker
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends systemd systemd-sysv dbus openssh-server sudo python3 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --shell /bin/bash deploy \
+ && echo 'deploy ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/deploy && chmod 0440 /etc/sudoers.d/deploy \
+ && install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh \
+ && sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config \
+ && systemctl enable ssh
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

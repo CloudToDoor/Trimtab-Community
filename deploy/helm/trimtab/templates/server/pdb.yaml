@@ -1,0 +1,27 @@
+{{- if .Values.enabled }}
+{{- if .Values.server.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "server") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "server")) | nindent 4 }}
+  {{- if .Values.server.pdb.labels }}
+    {{- toYaml .Values.server.pdb.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.server.pdb.annotations }}
+  annotations: {{- toYaml .Values.server.pdb.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- /* Not tested for truthiness: `maxUnavailable: 0` is a valid setting (it blocks every voluntary
+  eviction) but is falsy, so `with`/`if` would silently fall through to minAvailable. `helper.isSet`
+  counts 0 as set and an absent or null value as unset. `helper.component.validate` guarantees at
+  least one of the two is set. */ -}}
+  {{- if include "helper.isSet" .Values.server.pdb.maxUnavailable }}
+  maxUnavailable: {{ .Values.server.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.server.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "server") | nindent 6 }}
+{{- end }}
+{{- end }}

@@ -66,6 +66,14 @@ docker compose up -d --build
 
 Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `http://127.0.0.1:7420/mcp`. Pas à pas détaillé, Windows compris : [Guide 5 minutes](#guide-5-minutes).
 
+**Déployer pour de bon**, from scratch et durci par défaut : [`deploy/`](deploy/README.md).
+
+| Cas | Commande |
+|---|---|
+| Essai local sans compiler | `docker compose -f deploy/compose/compose.yaml up -d --wait` |
+| Machine distante (PC du réseau, VM Proxmox, VPS) | `ansible-playbook deploy/ansible/site.yml` ([rôle Ansible](deploy/ansible/README.md)) |
+| Cluster Kubernetes | `helm install trimtab ./deploy/helm/trimtab -n trimtab --create-namespace` ([chart Helm](deploy/helm/trimtab/README.md), bâti sur le gabarit de [This-Is-Tobi](https://github.com/this-is-tobi/helm-charts)) |
+
 ---
 
 > **Pourquoi « Trimtab » ?** Sur un navire ou un avion, le *trim tab* (compensateur) est une minuscule surface placée à l'arrière du gouvernail : un effort minime suffit à orienter toute la masse sans dérive. **Trimtab** joue ce rôle auprès de vos agents IA (Claude, Antigravity, Cursor, Codex, etc.) : un noyau procédural 100 % déterministe, léger et non contournable qui cadre le flux, prémâche le contexte juste-à-temps et garde l'humain aux commandes.
@@ -529,3 +537,4 @@ Découvrir la démarche et les offres souveraines & professionnelles : **[https:
 - **Sécurité** : consultez [`SECURITY.md`](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
 - **Contributions** : consultez [`CONTRIBUTING.md`](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
 - **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et idées passent par les [modèles d'issues](https://github.com/ThibautChoppy/Trimtab/issues/new/choose).
+- **Remerciements** : le chart Helm de [`deploy/helm/trimtab`](deploy/helm/trimtab) repose sur le gabarit de chart de **[This-Is-Tobi](https://github.com/this-is-tobi)** ([`this-is-tobi/helm-charts`](https://github.com/this-is-tobi/helm-charts/tree/main/template)), repris fidèlement : merci à lui. Le studio design embarque [OpenPencil](https://github.com/ZSeven-W/openpencil) (MIT).

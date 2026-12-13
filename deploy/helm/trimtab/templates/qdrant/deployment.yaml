@@ -1,0 +1,25 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- if eq .Values.qdrant.deploymentType "Deployment" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant")) | nindent 4 }}
+spec:
+  {{- if not .Values.qdrant.autoscaling.enabled }}
+  replicas: {{ .Values.qdrant.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: {{ ternary .Values.qdrant.revisionHistoryLimit 10 (include "helper.isSet" .Values.qdrant.revisionHistoryLimit | empty | not) }}
+  selector:
+    matchLabels: {{- include "helper.selectorLabels" (dict "root" . "componentName" "qdrant") | nindent 6 }}
+  strategy:
+    type: {{ .Values.qdrant.strategy.type }}
+    {{- if eq .Values.qdrant.strategy.type "RollingUpdate" }}
+    rollingUpdate:
+      maxUnavailable: {{ .Values.qdrant.strategy.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ .Values.qdrant.strategy.rollingUpdate.maxSurge }}
+    {{- end }}
+  template:
+    {{- include "helper.component.podTemplate" (dict "root" . "name" "qdrant" "component" .Values.qdrant) | nindent 4 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,23 @@
+{{- if and .Values.enabled .Values.qdrant.enabled }}
+{{- if .Values.qdrant.metrics.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "helper.componentFullname" (dict "root" . "componentName" "qdrant-metrics") }}
+  labels: {{- (include "helper.labels" (dict "root" . "componentName" "qdrant-metrics")) | nindent 4 }}
+  {{- if .Values.qdrant.metrics.service.labels }}
+    {{- toYaml .Values.qdrant.metrics.service.labels | nindent 4 }}
+  {{- end }}
+  {{- if .Values.qdrant.metrics.service.annotations }}
+  annotations: {{- toYaml .Values.qdrant.metrics.service.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.qdrant.metrics.service.type | default "ClusterIP" }}
+  ports:
+  - port: {{ .Values.qdrant.metrics.service.port }}
+    targetPort: {{ .Values.qdrant.metrics.service.targetPort }}
+    protocol: TCP
+    name: {{ .Values.qdrant.metrics.service.portName | default "metrics" }}
+  selector: {{- include "helper.selectorLabels" (dict "root" . "componentName" "qdrant") | nindent 4 }}
+{{- end }}
+{{- end }}

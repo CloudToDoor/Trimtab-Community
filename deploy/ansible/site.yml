@@ -1,0 +1,9 @@
+---
+# Déploie Trimtab sur les machines du groupe `trimtab` de l'inventaire.
+#   ansible-galaxy collection install -r requirements.yml
+#   ansible-playbook -i inventory.yml site.yml
+- name: Déployer Trimtab
+  hosts: trimtab
+  become: true
+  roles:
+    - role: trimtab

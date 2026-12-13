@@ -1,0 +1,13 @@
+---
+- name: Vérifier le système et la configuration avant de toucher à la cible
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Installer Docker Engine et le plugin Compose
+  ansible.builtin.import_tasks: docker.yml
+  when: trimtab_install_docker | bool
+
+- name: Déployer la pile Trimtab
+  ansible.builtin.import_tasks: trimtab.yml
+
+- name: Programmer la sauvegarde quotidienne
+  ansible.builtin.import_tasks: backup.yml

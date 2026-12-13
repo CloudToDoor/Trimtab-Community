@@ -1,0 +1,53 @@
+---
+# Version et images. Épinglez un digest (`@sha256:...`) en production.
+trimtab_version: "v1.10.0"
+trimtab_image: "ghcr.io/thibautchoppy/trimtab:{{ trimtab_version }}"
+trimtab_qdrant_image: "qdrant/qdrant:v1.13.6-unprivileged@sha256:d0de18974353178cb0a9bbfe4129e4268122d949a3bd89925fffb9bcfc5b8c1e"
+trimtab_caddy_image: "caddy:2.10.2-alpine"
+
+# Dossier de la pile sur la cible (compose.yaml, secrets/, Caddyfile).
+trimtab_dir: "/opt/trimtab"
+
+# Exposition. Par défaut Trimtab n'écoute que sur 127.0.0.1 de la cible : on y accède par un
+# tunnel SSH (`ssh -L 7420:127.0.0.1:7420 <cible>`). Sans OIDC, Trimtab fait confiance à l'en-tête
+# de rôle de chaque requête : le rôle refuse toute exposition sans OIDC, sauf dérogation explicite.
+trimtab_bind_address: "127.0.0.1"
+trimtab_port: 7420
+trimtab_allow_exposure_without_oidc: false
+
+# HTTPS automatique (Let's Encrypt) par Caddy devant Trimtab, pour un VPS : renseignez le nom de
+# domaine qui pointe sur la cible. Trimtab n'est alors plus publié sur l'hôte, seul Caddy (80/443).
+trimtab_tls_domain: ""
+trimtab_tls_email: ""
+
+# OpenID Connect (Zitadel, Keycloak...), obligatoire dès que Trimtab est exposé.
+trimtab_oidc_issuer: ""
+trimtab_oidc_client_id: ""
+trimtab_oidc_audience: ""
+
+# Réglages non secrets supplémentaires, passés tels quels à Trimtab (ex. TRIMTAB_LLM_MODE: lmstudio).
+trimtab_edition: "personal"
+trimtab_llm_mode: "off"
+trimtab_env: {}
+
+# Secrets : nom de fichier -> contenu, à chiffrer avec ansible-vault. Écrits en 0400 dans
+# {{ trimtab_dir }}/secrets, montés en lecture seule sur /run/secrets ; pointez-y les variables
+# *_FILE, ex. trimtab_env: { TRIMTAB_GITHUB_TOKEN_FILE: /run/secrets/github-token }.
+trimtab_secrets: {}
+
+# Docker Engine et le plugin Compose depuis le dépôt officiel de Docker (Debian, Ubuntu).
+trimtab_install_docker: true
+trimtab_docker_gpg_fingerprint: "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+# Contenu de /etc/docker/daemon.json (laisser vide pour ne pas y toucher).
+trimtab_docker_daemon_config: {}
+
+# Sauvegarde à chaud quotidienne (minuteur systemd) dans le volume de données, purgée après N jours.
+# Copiez /var/lib/docker/volumes/trimtab_trimtab_data/_data/backups ailleurs : un disque perdu
+# emporte la base et ses sauvegardes.
+trimtab_backup_enabled: true
+trimtab_backup_on_calendar: "*-*-* 03:00:00"
+trimtab_backup_keep_days: 14
+
+# Attente de la santé après le déploiement.
+trimtab_healthcheck_retries: 30
+trimtab_healthcheck_delay: 5

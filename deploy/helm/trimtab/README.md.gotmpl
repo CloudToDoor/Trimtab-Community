@@ -1,0 +1,219 @@
+{{ template "chart.header" . }}
+
+{{ template "chart.badgesSection" . }}
+
+{{ template "chart.description" . }}
+
+{{ template "chart.requirementsSection" . }}
+
+> [!NOTE]
+> This chart is built on the scaffold chart of **[This-Is-Tobi](https://github.com/this-is-tobi)**,
+> [`this-is-tobi/helm-charts/template`](https://github.com/this-is-tobi/helm-charts/tree/main/template):
+> its helpers, its render-time validation, its hardened defaults and this README layout are his work,
+> kept as is so the chart can follow his fixes. Thanks Tobi!
+> The Trimtab part is the `server` and `qdrant` components, the `trimtab.*` helpers at the end of
+> `templates/_helpers.tpl` and `../test-chart.sh`.
+
+## What it deploys
+
+| Component | Kind | Why |
+|-----------|------|-----|
+| `server` | StatefulSet, 1 replica, PVC `data` (5Gi) | Trimtab: API, MCP endpoint `/mcp`, web UI, `/metrics`, all on port 7420. SQLite has one writer, so the chart refuses more than one replica. |
+| `qdrant` | StatefulSet, PVC `storage` (10Gi) | Vector store of the semantic search. Disable it and set `externalQdrant.url` to use yours. |
+
+Secure by default: `restricted` Pod Security Standard (non-root, read-only root filesystem, no
+capability, `RuntimeDefault` seccomp), no ServiceAccount token, NetworkPolicies (Qdrant only reachable
+from the Trimtab pods), Qdrant telemetry off, images pinned. The chart **refuses to expose** Trimtab
+(Ingress, HTTPRoute, NodePort, LoadBalancer) **without OIDC**: without it Trimtab trusts the role
+header of each request.
+
+## Install
+
+```bash
+helm install trimtab oci://ghcr.io/thibautchoppy/charts/trimtab -n trimtab --create-namespace
+# or from a clone of the repository
+helm install trimtab ./deploy/helm/trimtab -n trimtab --create-namespace
+
+kubectl -n trimtab port-forward svc/trimtab-server 7420:7420   # UI http://127.0.0.1:7420/, MCP /mcp
+kubectl -n trimtab exec trimtab-server-0 -- trimtab doctor
+```
+
+Upgrade with `helm upgrade trimtab <chart> -n trimtab --reset-then-reuse-values` (plain
+`--reuse-values` would ignore the new defaults of the chart).
+
+Expose it, once OIDC is set up (Zitadel, Keycloak...):
+
+```yaml
+server:
+  envCm:
+    TRIMTAB_OIDC_ISSUER: "https://auth.example.com"
+    TRIMTAB_OIDC_CLIENT_ID: "123456789"
+    TRIMTAB_OIDC_AUDIENCE: "123456789"
+  ingress:
+    enabled: true
+    className: nginx
+    hosts:
+    - name: trimtab.example.com
+      paths:
+      - path: /
+    tls:
+    - secretName: trimtab-tls
+      hosts:
+      - trimtab.example.com
+```
+
+Secrets never go in the values: create them yourself (or with the Vault Secrets Operator, see
+`extraObjects`), mount them under `/run/secrets` and point the `*_FILE` variables at them:
+
+```yaml
+server:
+  extraVolumes:
+  - name: secrets
+    secret:
+      secretName: trimtab-secrets      # keys: github-token, ...
+  extraVolumeMounts:
+  - name: secrets
+    mountPath: /run/secrets
+    readOnly: true
+  envCm:
+    TRIMTAB_GITHUB_TOKEN_FILE: /run/secrets/github-token
+```
+
+Monitoring: `/metrics` (Prometheus) is served by the `<release>-server-metrics` Service; set
+`server.metrics.serviceMonitor.enabled=true` with the Prometheus Operator. `/healthz` drives the probes.
+
+Tests: `./deploy/helm/test-chart.sh` (lint, render of every supported configuration checked with
+kubeconform, and the configurations the chart must refuse).
+
+## Values
+
+{{- $allValues := .Values }}
+{{- $topLevelKeys := list }}
+{{- $global := list }}
+{{- $general := list }}
+{{- range $allValues }}
+  {{- $keyParts := splitList "." .Key }}
+  {{- $top := index $keyParts 0 }}
+  {{- if eq $top "global" }}
+    {{- if eq (len $keyParts) 2 }}
+      {{- $global = append $global . }}
+    {{- end }}
+  {{- else if eq (len $keyParts) 1 }}
+    {{- $general = append $general . }}
+  {{- else }}
+    {{- $found := false }}
+    {{- range $topLevelKeys }}
+      {{- if eq . $top }}
+        {{- $found = true }}
+      {{- end }}
+    {{- end }}
+    {{- if not $found }}
+      {{- $topLevelKeys = append $topLevelKeys $top }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- if gt (len $general) 0 }}
+
+### General
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+{{- range $general }}
+| {{ .Key }} | {{ .Type }} | {{ if .Default }}{{ .Default }}{{ else }}{{ .AutoDefault }}{{ end }} | {{ if .Description }}{{ .Description }}{{ else }}{{ .AutoDescription }}{{ end }} |
+{{- end }}
+{{- end }}
+
+{{- $globalAll := list }}
+{{- range $allValues }}
+  {{- $keyParts := splitList "." .Key }}
+  {{- if eq (index $keyParts 0) "global" }}
+    {{- $globalAll = append $globalAll . }}
+  {{- end }}
+{{- end }}
+
+{{- if gt (len $globalAll) 0 }}
+
+### Global
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+{{- range $globalAll }}
+| {{ .Key }} | {{ .Type }} | {{ if .Default }}{{ .Default }}{{ else }}{{ .AutoDefault }}{{ end }} | {{ if .Description }}{{ .Description }}{{ else }}{{ .AutoDescription }}{{ end }} |
+{{- end }}
+{{- end }}
+
+{{- range $i, $top := $topLevelKeys }}
+  {{- $hasContent := false }}
+  {{- range $allValues }}
+    {{- $keyParts := splitList "." .Key }}
+    {{- if and (gt (len $keyParts) 1) (eq (index $keyParts 0) $top) (ne $top "global") }}
+      {{- $hasContent = true }}
+    {{- end }}
+  {{- end }}
+  {{- if $hasContent }}
+
+### {{ $top | camelcase }}
+
+    {{- $general := list }}
+    {{- $subs := list }}
+    {{- range $allValues }}
+      {{- $keyParts := splitList "." .Key }}
+      {{- if and (eq (index $keyParts 0) $top) (ne $top "global") }}
+        {{- if eq (len $keyParts) 2 }}
+          {{- $general = append $general . }}
+        {{- else if gt (len $keyParts) 2 }}
+          {{- $subs = append $subs . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if gt (len $general) 0 }}
+
+#### General
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+      {{- range $general }}
+| {{ .Key }} | {{ .Type }} | {{ if .Default }}{{ .Default }}{{ else }}{{ .AutoDefault }}{{ end }} | {{ if .Description }}{{ .Description }}{{ else }}{{ .AutoDescription }}{{ end }} |
+      {{- end }}
+    {{- end }}
+    {{- $subSecondaries := list }}
+    {{- range $subs }}
+      {{- $keyParts := splitList "." .Key }}
+      {{- $second := index $keyParts 1 }}
+      {{- $found := false }}
+      {{- range $subSecondaries }}
+        {{- if eq . $second }}
+          {{- $found = true }}
+        {{- end }}
+      {{- end }}
+      {{- if not $found }}
+        {{- $subSecondaries = append $subSecondaries $second }}
+      {{- end }}
+    {{- end }}
+    {{- range $j, $second := $subSecondaries }}
+
+#### {{ $second | camelcase }}
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+        {{- range $subs }}
+          {{- $keyParts := splitList "." .Key }}
+          {{- if eq (index $keyParts 1) $second }}
+| {{ .Key }} | {{ .Type }} | {{ if .Default }}{{ .Default }}{{ else }}{{ .AutoDefault }}{{ end }} | {{ if .Description }}{{ .Description }}{{ else }}{{ .AutoDescription }}{{ end }} |
+          {{- end }}
+        {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{ template "chart.maintainersSection" . }}
+
+## Sources
+
+{{ template "chart.homepageLine" . }}
+
+**Source code:**
+{{ template "chart.sourcesList" . }}
+
+{{ template "helm-docs.versionFooter" . }}

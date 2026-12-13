@@ -1,0 +1,27 @@
+---
+# Copiez en inventory.yml (ignoré par Git) et adaptez. Une machine par ligne : PC du réseau local,
+# VM Proxmox ou VPS, tant qu'elle tourne sous Debian ou Ubuntu x86_64 et accepte SSH avec sudo.
+trimtab:
+  hosts:
+    trimtab-lan:
+      ansible_host: 192.0.2.10        # adresse de documentation, à remplacer
+      ansible_user: deploy
+  vars:
+    # Accès par tunnel SSH, rien d'exposé (par défaut) :
+    #   ssh -L 7420:127.0.0.1:7420 deploy@192.0.2.10  puis http://127.0.0.1:7420/
+    trimtab_bind_address: "127.0.0.1"
+
+    # VPS avec HTTPS automatique : décommentez, avec un OIDC (obligatoire pour exposer).
+    # trimtab_tls_domain: "trimtab.example.com"
+    # trimtab_tls_email: "admin@example.com"
+    # trimtab_oidc_issuer: "https://auth.example.com"
+    # trimtab_oidc_client_id: "123456789"
+    # trimtab_oidc_audience: "123456789"
+
+    # Secrets chiffrés avec ansible-vault (ansible-vault encrypt_string), jamais en clair ici.
+    # trimtab_secrets:
+    #   github-token: !vault |
+    #     $ANSIBLE_VAULT;1.1;AES256
+    #     ...
+    # trimtab_env:
+    #   TRIMTAB_GITHUB_TOKEN_FILE: /run/secrets/github-token
