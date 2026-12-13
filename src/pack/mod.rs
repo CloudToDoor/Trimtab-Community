@@ -29,7 +29,7 @@ pub use repos::{
     ForgeEndpointDef, MirrorDef, ReplicationTrigger, RepoCodegraphDef, RepoDef, ReposSpec,
 };
 pub use resources::{ResourceCategory, ResourceDef, ResourceFilter, ResourceStatus, ResourcesSpec};
-pub use rules::{RuleDef, RuleLevel, RuleScope, RulesSpec};
+pub use rules::{ProfileSelector, RuleDef, RuleLevel, RuleScope, RulesSpec, StageSelector};
 pub use writer::{
     upsert_resource_in_writable_pack, validate_and_render_draft, write_project_pack_to_data_dir,
     InferenceDraft, PackValidationReport, PackWriteError, ProfileGatesDraft, ProjectPackDraft,
@@ -136,13 +136,31 @@ pub struct PackFiles {
     pub exec: Option<String>,
 }
 
-/// Origine d'un pack déclaratif chargé (D011 : séparation `/config/packs:ro` vs `/data/packs`).
+/// Marqueur explicite d'un overlay `/data/packs/<id>` promu volontairement par un humain sur un
+/// pack `/config/packs:ro` (D021, A8=a).
+pub const OVERLAY_MARKER_FILE: &str = ".trimtab-overlay";
+
+/// Liste blanche stricte des fichiers YAML éditables via l'API granulaire Admin (anti-traversal).
+pub const ALLOWED_PACK_FILES: &[&str] = &[
+    "pack.yaml",
+    "protocols.yaml",
+    "rules.yaml",
+    "inference.yaml",
+    "repos.yaml",
+    "resources.yaml",
+    "design.yaml",
+    "exec.yaml",
+];
+
+/// Origine d'un pack déclaratif chargé (D011 : séparation `/config/packs:ro` vs `/data/packs`,
+/// complétée D021 A8=a par l'overlay contrôlé `data_overlay`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PackSource {
     #[default]
     ConfigRo,
     DataWritable,
+    DataOverlay,
 }
 
 impl PackSource {
@@ -150,7 +168,12 @@ impl PackSource {
         match self {
             Self::ConfigRo => "config_ro",
             Self::DataWritable => "data_rw",
+            Self::DataOverlay => "data_overlay",
         }
+    }
+
+    pub const fn is_editable(self) -> bool {
+        matches!(self, Self::DataWritable | Self::DataOverlay)
     }
 }
 
@@ -646,8 +669,13 @@ impl PackRegistry {
                 subdirs.sort();
                 for subdir in subdirs {
                     let mut pack = LoadedPack::load_from_dir(&subdir)?;
-                    pack.source = PackSource::DataWritable;
+                    let is_overlay = subdir.join(OVERLAY_MARKER_FILE).is_file();
                     if projects.contains_key(&pack.project_id) {
+                        if is_overlay {
+                            pack.source = PackSource::DataOverlay;
+                            projects.insert(pack.project_id.clone(), pack);
+                            continue;
+                        }
                         merge_conflicts.push(format!(
                             "conflit de fusion ignoré pour '{}' : le pack de {} (lecture seule) est conservé sans écrasement par {}",
                             pack.project_id,
@@ -656,6 +684,11 @@ impl PackRegistry {
                         ));
                         continue;
                     }
+                    pack.source = if is_overlay {
+                        PackSource::DataOverlay
+                    } else {
+                        PackSource::DataWritable
+                    };
                     projects.insert(pack.project_id.clone(), pack);
                 }
             }
@@ -682,6 +715,124 @@ impl PackRegistry {
     pub fn is_empty(&self) -> bool {
         self.projects.is_empty()
     }
+}
+
+/// Vérifie qu'un nom de fichier de pack appartient à la liste blanche stricte (anti-traversal).
+pub fn is_allowed_pack_file(file_name: &str) -> bool {
+    ALLOWED_PACK_FILES.contains(&file_name)
+}
+
+/// Promeut un pack `/config/packs:ro` en overlay éditable dans `data_packs_dir/<project_id>`
+/// avec le marqueur `.trimtab-overlay` (D021, A8=a). Ne modifie jamais `/config/packs:ro`.
+pub fn promote_pack_to_overlay(
+    pack: &LoadedPack,
+    data_packs_dir: &Path,
+) -> Result<LoadedPack, PackError> {
+    std::fs::create_dir_all(data_packs_dir)?;
+    let target_dir = data_packs_dir.join(&pack.project_id);
+    std::fs::create_dir_all(&target_dir)?;
+
+    for entry in std::fs::read_dir(&pack.source_dir)? {
+        let entry = entry?;
+        let src = entry.path();
+        if !src.is_file() {
+            continue;
+        }
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if matches!(ext, "yaml" | "yml") {
+            let dest = target_dir.join(entry.file_name());
+            std::fs::copy(&src, &dest)?;
+        }
+    }
+
+    let marker_path = target_dir.join(OVERLAY_MARKER_FILE);
+    std::fs::write(
+        &marker_path,
+        format!(
+            "overlay_for={}\nsource_dir={}\n",
+            pack.project_id,
+            pack.source_dir.display()
+        ),
+    )?;
+
+    let mut loaded = LoadedPack::load_from_dir(&target_dir)?;
+    loaded.source = PackSource::DataOverlay;
+    Ok(loaded)
+}
+
+/// Valide dans un dossier temporaire l'édition d'un fichier YAML unique du pack, puis l'écrit
+/// atomiquement dans `pack.source_dir` (si `!dry_run`). Retourne `(old_sha, new_sha, changed)`.
+pub fn update_single_pack_file(
+    pack: &LoadedPack,
+    file_name: &str,
+    content: &str,
+    dry_run: bool,
+) -> Result<(String, String, bool), PackError> {
+    if !is_allowed_pack_file(file_name) {
+        return Err(PackError::InvalidManifest(format!(
+            "fichier de pack non autorisé : '{file_name}' (autorisés : {})",
+            ALLOWED_PACK_FILES.join(", ")
+        )));
+    }
+
+    // Dossier de validation temporaire frère afin de vérifier la cohérence complète du pack
+    // (manifeste + références inter-fichiers + SHA-256) avant toute écriture effective.
+    let staging_name = format!(
+        ".staging-{}-{}",
+        pack.project_id,
+        jiff::Timestamp::now().as_nanosecond()
+    );
+    let staging_parent = pack
+        .source_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging_dir = staging_parent.join(staging_name);
+    std::fs::create_dir_all(&staging_dir)?;
+
+    let result = (|| -> Result<(String, String, bool), PackError> {
+        for entry in std::fs::read_dir(&pack.source_dir)? {
+            let entry = entry?;
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if matches!(ext, "yaml" | "yml") {
+                std::fs::copy(&src, staging_dir.join(entry.file_name()))?;
+            }
+        }
+        std::fs::write(staging_dir.join(file_name), content.as_bytes())?;
+
+        // Si le fichier n'était pas encore référencé dans `pack.yaml` (ex. ajout d'un `exec.yaml`
+        // ou `rules.yaml`), le rechargement complet vérifie déjà sa syntaxe YAML et son intégration.
+        let validated = LoadedPack::load_from_dir(&staging_dir)?;
+        if validated.project_id != pack.project_id {
+            return Err(PackError::InvalidManifest(format!(
+                "project_id ne peut pas être modifié lors d'une édition de fichier ('{}' -> '{}')",
+                pack.project_id, validated.project_id
+            )));
+        }
+
+        let old_sha = pack.sha256.clone();
+        let new_sha = validated.sha256;
+        let changed = old_sha != new_sha;
+
+        if !dry_run {
+            let dest = pack.source_dir.join(file_name);
+            let tmp_dest = pack.source_dir.join(format!(".{file_name}.tmp"));
+            std::fs::write(&tmp_dest, content.as_bytes())?;
+            if let Err(err) = std::fs::rename(&tmp_dest, &dest) {
+                let _ = std::fs::remove_file(&tmp_dest);
+                return Err(PackError::Io(err));
+            }
+        }
+
+        Ok((old_sha, new_sha, changed))
+    })();
+
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    result
 }
 
 #[cfg(test)]

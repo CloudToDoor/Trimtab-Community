@@ -114,6 +114,7 @@ pub enum ReindexPhase {
     Embeddings,
     Switch,
     Done,
+    Skipped,
     Failed,
     Cancelled,
 }
@@ -127,13 +128,17 @@ impl ReindexPhase {
             Self::Embeddings => "embeddings",
             Self::Switch => "switch",
             Self::Done => "done",
+            Self::Skipped => "skipped",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
         }
     }
 
     const fn is_terminal(self) -> bool {
-        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Done | Self::Skipped | Self::Failed | Self::Cancelled
+        )
     }
 }
 
@@ -238,7 +243,10 @@ impl RepoState {
             ReindexPhase::Parse => 0.05 + 0.6 * frac(self.files_done, self.files_total),
             ReindexPhase::Embeddings => 0.65 + 0.32 * frac(self.symbols_done, self.symbols_total),
             ReindexPhase::Switch => 0.98,
-            ReindexPhase::Done | ReindexPhase::Failed | ReindexPhase::Cancelled => 1.0,
+            ReindexPhase::Done
+            | ReindexPhase::Skipped
+            | ReindexPhase::Failed
+            | ReindexPhase::Cancelled => 1.0,
         }
     }
 
@@ -583,6 +591,8 @@ struct ReindexMetrics {
     errors_total: BTreeMap<String, u64>,
     last_success_unix: BTreeMap<String, f64>,
     last_duration_seconds: BTreeMap<String, f64>,
+    repo_last_success_unix: BTreeMap<(String, String), f64>,
+    repo_errors_total: BTreeMap<(String, String), u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -615,6 +625,8 @@ pub struct StartJobRequest {
     pub branch: Option<String>,
     pub auth_token_env: Option<String>,
     pub trigger: JobTrigger,
+    /// Si `true`, contourne le court-circuit HEAD (`git ls-remote`) et force un recalcul complet.
+    pub force: bool,
 }
 
 /// Résultat d'un lancement : le job créé, ou celui qui tournait déjà pour ce projet.
@@ -778,23 +790,35 @@ impl ReindexJobManager {
                         auth_token_env: req.auth_token_env.clone(),
                     })?]
             }
-            _ => pack
-                .repos
-                .repositories
-                .iter()
-                .filter(|r| r.codegraph.enabled && settings.repo_selected(&r.id))
-                .map(|r| ReindexRequest {
-                    project_id: req.project_id.clone(),
-                    repo_id: r.id.clone(),
-                    clone_url: r.source.clone_url.clone(),
-                    branch: settings
-                        .branch_overrides
-                        .get(&r.id)
-                        .cloned()
-                        .or_else(|| r.codegraph.branch.clone()),
-                    auth_token_env: r.source.token_env.clone(),
-                })
-                .collect(),
+            _ => {
+                let active_ids: Vec<String> = pack
+                    .repos
+                    .repositories
+                    .iter()
+                    .map(|r| r.id.clone())
+                    .collect();
+                let _ = self
+                    .inner
+                    .codegraph
+                    .purge_orphan_repo_cursors(&req.project_id, &active_ids);
+                pack.repos
+                    .repositories
+                    .iter()
+                    .filter(|r| r.codegraph.enabled && settings.repo_selected(&r.id))
+                    .map(|r| ReindexRequest {
+                        project_id: req.project_id.clone(),
+                        repo_id: r.id.clone(),
+                        clone_url: r.source.clone_url.clone(),
+                        branch: settings
+                            .branch_overrides
+                            .get(&r.id)
+                            .cloned()
+                            .or_else(|| r.codegraph.branch.clone()),
+                        auth_token_env: r.source.token_env.clone(),
+                        optional: r.codegraph.optional,
+                    })
+                    .collect()
+            }
         };
         if targets.is_empty() {
             return Err(CodeGraphError::InvalidInput(
@@ -860,8 +884,11 @@ impl ReindexJobManager {
         let manager = self.clone();
         let job_run = Arc::clone(&job);
         let actor_run = actor.clone();
+        let force = req.force;
         tokio::spawn(async move {
-            manager.run_job(job_run, targets, settings, actor_run).await;
+            manager
+                .run_job(job_run, targets, settings, actor_run, force)
+                .await;
         });
 
         Ok(StartJobOutcome {
@@ -876,6 +903,7 @@ impl ReindexJobManager {
         targets: Vec<ReindexRequest>,
         settings: ReindexSettings,
         actor: ActorContext,
+        force: bool,
     ) {
         let permit = Arc::clone(&self.inner.run_slot).acquire_owned().await;
         let (_, cancelled_early) = job.flags();
@@ -905,6 +933,7 @@ impl ReindexJobManager {
             threads: settings.effective_threads(),
             batch_files: usize::try_from(settings.limits.batch_files).unwrap_or(64),
             ignore_patterns: settings.ignore_patterns.clone(),
+            force,
         };
         let embed_opts = EmbedOptions {
             batch_size: usize::try_from(settings.limits.embed_batch_size).unwrap_or(16),
@@ -1007,6 +1036,7 @@ impl ReindexJobManager {
         };
 
         let finished = jiff::Timestamp::now();
+        let is_optional = req.optional;
         job.with_state(|st| {
             let mut job_error = None;
             if let Some(r) = st.repos.get_mut(idx) {
@@ -1020,12 +1050,22 @@ impl ReindexJobManager {
                             job_error = Some(format!("{} (embeddings) : {warn}", r.repo_id));
                         }
                         r.files_done = r.files_total;
-                        r.phase = ReindexPhase::Done;
+                        r.phase = if report.skipped_unchanged {
+                            ReindexPhase::Skipped
+                        } else {
+                            ReindexPhase::Done
+                        };
                         r.report = Some(report);
                     }
                     Err(CodeGraphError::Interrupted(reason)) if reason == CANCEL_REASON => {
                         r.phase = ReindexPhase::Cancelled;
                         r.error = Some(reason);
+                    }
+                    Err(err) if is_optional => {
+                        // A7=b : un dépôt explicitement marqué `optional: true` dans repos.yaml
+                        // n'échoue pas le job et ne bloque pas `last_success`.
+                        r.phase = ReindexPhase::Skipped;
+                        r.error = Some(format!("dépôt optionnel indisponible : {err}"));
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -1058,7 +1098,7 @@ impl ReindexJobManager {
                 let done = st
                     .repos
                     .iter()
-                    .filter(|r| r.phase == ReindexPhase::Done)
+                    .filter(|r| matches!(r.phase, ReindexPhase::Done | ReindexPhase::Skipped))
                     .count();
                 let failed = st
                     .repos
@@ -1086,10 +1126,13 @@ impl ReindexJobManager {
                         .repos
                         .iter()
                         .filter_map(|r| {
-                            r.error.as_ref().map(|e| RepoReindexError {
-                                repo_id: r.repo_id.clone(),
-                                error: e.clone(),
-                            })
+                            (r.phase == ReindexPhase::Failed)
+                                .then_some(r.error.as_ref())
+                                .flatten()
+                                .map(|e| RepoReindexError {
+                                    repo_id: r.repo_id.clone(),
+                                    error: e.clone(),
+                                })
                         })
                         .collect(),
                 });
@@ -1101,15 +1144,25 @@ impl ReindexJobManager {
         if let Ok(mut m) = self.inner.metrics.lock() {
             let errors = u64::try_from(snap.errors.len()).unwrap_or(0);
             *m.errors_total.entry(job.project_id.clone()).or_insert(0) += errors;
+            let fin_secs = to_f64_i64(finished.as_millisecond()) / 1000.0;
+            for r in &snap.repos {
+                let key = (job.project_id.clone(), r.repo_id.clone());
+                match r.phase {
+                    ReindexPhase::Done | ReindexPhase::Skipped if r.report.is_some() => {
+                        m.repo_last_success_unix.insert(key, fin_secs);
+                    }
+                    ReindexPhase::Failed => {
+                        *m.repo_errors_total.entry(key).or_insert(0) += 1;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(ms) = snap.duration_ms {
                 m.last_duration_seconds
                     .insert(job.project_id.clone(), to_f64_u64(ms) / 1000.0);
             }
             if status == JobStatus::Succeeded {
-                m.last_success_unix.insert(
-                    job.project_id.clone(),
-                    to_f64_i64(finished.as_millisecond()) / 1000.0,
-                );
+                m.last_success_unix.insert(job.project_id.clone(), fin_secs);
             }
         }
         if let Err(err) = self.persist_finished(&snap) {
@@ -1309,19 +1362,26 @@ impl ReindexJobManager {
         });
     }
 
-    /// Empreintes des modèles avec lesquels les vecteurs code du projet ont été calculés.
-    fn indexed_model_fingerprints(&self, project_id: &str) -> Vec<String> {
+    /// Empreintes des modèles avec lesquels les vecteurs code des dépôts actifs du projet ont
+    /// été calculés (ignore les curseurs orphelins des dépôts retirés de `repos.yaml`, D021 A7=b).
+    fn indexed_model_fingerprints(&self, project_id: &str, active_repos: &[String]) -> Vec<String> {
         self.inner
             .db
             .with_conn(|conn| {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT DISTINCT model_fingerprint FROM index_cursors
+                    "SELECT source_id, model_fingerprint FROM index_cursors
                      WHERE project_id = ?1 AND source_id LIKE 'codevec:%'",
                 )?;
-                let rows = stmt.query_map([project_id], |r| r.get::<_, String>(0))?;
+                let rows = stmt.query_map([project_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
                 let mut out = Vec::new();
                 for row in rows {
-                    out.push(row?);
+                    let (source_id, fp) = row?;
+                    let repo = source_id.strip_prefix("codevec:").unwrap_or(&source_id);
+                    if active_repos.iter().any(|r| r == repo) && !out.contains(&fp) {
+                        out.push(fp);
+                    }
                 }
                 Ok::<_, StorageError>(out)
             })
@@ -1347,13 +1407,20 @@ impl ReindexJobManager {
             if self.active_for_project(project_id).is_some() {
                 continue;
             }
+            let active_repos: Vec<String> = pack
+                .repos
+                .repositories
+                .iter()
+                .filter(|r| r.codegraph.enabled && settings.repo_selected(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
             let mut state = self.scheduler_state(project_id);
             let window = window_key_at(&settings.schedule, now).ok().flatten();
 
             let profile = &pack.inference.code_embeddings;
             if profile.is_enabled() && settings.reembed_on_model_change != ReembedPolicy::Never {
                 let current = profile.model_fingerprint();
-                let indexed = self.indexed_model_fingerprints(project_id);
+                let indexed = self.indexed_model_fingerprints(project_id, &active_repos);
                 let changed = indexed.iter().any(|fp| fp != &current);
                 let handled = state.model_change_handled.as_deref() == Some(current.as_str());
                 let due = match settings.reembed_on_model_change {
@@ -1376,6 +1443,7 @@ impl ReindexJobManager {
                             branch: None,
                             auth_token_env: None,
                             trigger: JobTrigger::ModelChange,
+                            force: false,
                         },
                     ) {
                         started.push(out.job.job_id);
@@ -1398,6 +1466,7 @@ impl ReindexJobManager {
                                 branch: None,
                                 auth_token_env: None,
                                 trigger: JobTrigger::Schedule,
+                                force: false,
                             },
                         ) {
                             started.push(out.job.job_id);
@@ -1409,11 +1478,54 @@ impl ReindexJobManager {
         started
     }
 
+    /// Lance au démarrage uniquement les projets qui ont explicitement activé `reindex_on_boot`
+    /// (faux par défaut, D021) — toujours en mode incrémental par HEAD (`force: false`).
+    pub fn trigger_boot_reindex_if_enabled(&self) -> Vec<String> {
+        let mut started = Vec::new();
+        let registry = self.inner.packs.snapshot();
+        let system = ActorContext {
+            actor: "trimtab-boot".to_string(),
+            role: ActorRole::Agent,
+            session_id: None,
+            groups: Vec::new(),
+        };
+        for pack in registry.projects.values() {
+            let project_id = pack.project_id.as_str();
+            let Ok(settings) = self.settings(project_id) else {
+                continue;
+            };
+            if !settings.reindex_on_boot {
+                continue;
+            }
+            if let Ok(out) = self.start(
+                &system,
+                StartJobRequest {
+                    project_id: project_id.to_string(),
+                    repo_id: None,
+                    clone_url: None,
+                    branch: None,
+                    auth_token_env: None,
+                    trigger: JobTrigger::Schedule,
+                    force: false,
+                },
+            ) {
+                started.push(out.job.job_id);
+            }
+        }
+        started
+    }
+
     /// Démarre la boucle de planification (un pas par minute).
+    /// Le premier pas attend `SCHEDULER_TICK` afin d'éviter toute charge automatique au boot (D021).
     pub fn spawn_scheduler(&self) -> tokio::task::JoinHandle<()> {
         let manager = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(SCHEDULER_TICK);
+            let boot_jobs = manager.trigger_boot_reindex_if_enabled();
+            for job_id in boot_jobs {
+                tracing::info!(%job_id, "réindexation incrémentale au démarrage (reindex_on_boot=true)");
+            }
+            let first = tokio::time::Instant::now() + SCHEDULER_TICK;
+            let mut ticker = tokio::time::interval_at(first, SCHEDULER_TICK);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
@@ -1591,6 +1703,39 @@ impl ReindexJobManager {
                 "trimtab_reindex_errors_total{{project=\"{}\"}} {n}",
                 esc(project)
             );
+        }
+        if !m.repo_last_success_unix.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP trimtab_reindex_repo_last_success_timestamp Fin de la dernière réindexation réussie par dépôt (secondes Unix)."
+            );
+            let _ = writeln!(
+                out,
+                "# TYPE trimtab_reindex_repo_last_success_timestamp gauge"
+            );
+            for ((project, repo), ts) in &m.repo_last_success_unix {
+                let _ = writeln!(
+                    out,
+                    "trimtab_reindex_repo_last_success_timestamp{{project=\"{}\",repo=\"{}\"}} {ts:.3}",
+                    esc(project),
+                    esc(repo)
+                );
+            }
+        }
+        if !m.repo_errors_total.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP trimtab_reindex_repo_errors_total Erreurs de réindexation cumulées par dépôt."
+            );
+            let _ = writeln!(out, "# TYPE trimtab_reindex_repo_errors_total counter");
+            for ((project, repo), n) in &m.repo_errors_total {
+                let _ = writeln!(
+                    out,
+                    "trimtab_reindex_repo_errors_total{{project=\"{}\",repo=\"{}\"}} {n}",
+                    esc(project),
+                    esc(repo)
+                );
+            }
         }
     }
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rusqlite::{params, Row, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -51,14 +51,18 @@ pub struct ReindexRequest {
     pub branch: Option<String>,
     #[serde(default)]
     pub auth_token_env: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
-/// Plafonds d'une indexation (V1.9.0) : fils d'analyse, fichiers par transaction, motifs ignorés.
+/// Plafonds d'une indexation (V1.9.0 / V1.10.0) : fils d'analyse, fichiers par transaction,
+/// motifs ignorés et mode `force` (contourne le court-circuit HEAD `git ls-remote`).
 #[derive(Debug, Clone)]
 pub struct IndexOptions {
     pub threads: usize,
     pub batch_files: usize,
     pub ignore_patterns: Vec<String>,
+    pub force: bool,
 }
 
 impl Default for IndexOptions {
@@ -67,6 +71,7 @@ impl Default for IndexOptions {
             threads: default_index_threads(),
             batch_files: 64,
             ignore_patterns: Vec::new(),
+            force: false,
         }
     }
 }
@@ -144,7 +149,6 @@ impl CodeGraphEngine {
             t.set_phase(ReindexPhase::Clone, 0);
             t.check_blocking()?;
         }
-        let ws = EphemeralWorkspace::create(&self.work_dir, &req.project_id, &req.repo_id)?;
 
         let token = match req.auth_token_env.as_deref() {
             Some(env_name) if !env_name.trim().is_empty() => resolve_secret(env_name)?,
@@ -155,6 +159,41 @@ impl CodeGraphEngine {
             .packs
             .get(&req.project_id)
             .and_then(|p| p.repos.find_by_id(&req.repo_id).map(|r| r.source.provider));
+
+        // Court-circuit incrémental strict par HEAD + filtres (`git ls-remote`, D021) : évite tout
+        // clone et tout parcours disque lorsque le commit distant et les motifs d'exclusion sont
+        // identiques au curseur déjà indexé.
+        if !opts.force {
+            if let Some(last_fp) = self.read_repo_cursor_head(&req.project_id, &req.repo_id) {
+                if let Some(remote_head) = remote_head_commit(
+                    &req.clone_url,
+                    provider,
+                    req.branch.as_deref(),
+                    token.as_deref(),
+                )? {
+                    let expected_fp = cursor_fingerprint(&remote_head, &opts.ignore_patterns);
+                    if expected_fp == last_fp {
+                        let cached_files = self.count_repo_files(&req.project_id, &req.repo_id);
+                        return Ok(ReindexReport {
+                            project_id: req.project_id.clone(),
+                            repo_id: req.repo_id.clone(),
+                            head_commit: Some(remote_head),
+                            files_scanned: cached_files,
+                            files_indexed: 0,
+                            files_skipped: cached_files,
+                            files_removed: 0,
+                            symbols_indexed: 0,
+                            edges_indexed: 0,
+                            skipped_unchanged: true,
+                            vector_sync: None,
+                            vector_sync_warning: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        let ws = EphemeralWorkspace::create(&self.work_dir, &req.project_id, &req.repo_id)?;
 
         shallow_clone_into(
             &req.clone_url,
@@ -174,6 +213,88 @@ impl CodeGraphEngine {
             tracker,
         )
         // `ws` est nettoyé automatiquement ici via `Drop`, succès comme erreur (D012).
+    }
+
+    /// Lit le dernier commit HEAD indexé pour `(project_id, repo_id)` dans `index_cursors`.
+    pub fn read_repo_cursor_head(&self, project_id: &str, repo_id: &str) -> Option<String> {
+        self.db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT last_fingerprint FROM index_cursors
+                     WHERE project_id = ?1 AND source_id = ?2 AND source_kind = 'code'
+                     LIMIT 1",
+                    params![project_id, repo_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(StorageError::from)
+            })
+            .ok()
+            .flatten()
+            .filter(|fp| fp != "directory" && !fp.trim().is_empty())
+    }
+
+    fn count_repo_files(&self, project_id: &str, repo_id: &str) -> usize {
+        self.db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(1) FROM code_files WHERE project_id = ?1 AND repo_id = ?2",
+                    params![project_id, repo_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(StorageError::from)
+            })
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0)
+    }
+
+    /// Nettoie les curseurs `index_cursors` (`source_kind = 'code'`) des dépôts retirés du pack
+    /// afin d'éviter des alertes ou revectorisations fantômes (D021, A7=b).
+    pub fn purge_orphan_repo_cursors(
+        &self,
+        project_id: &str,
+        active_repo_ids: &[String],
+    ) -> Result<usize, CodeGraphError> {
+        self.db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT source_id FROM index_cursors
+                         WHERE project_id = ?1 AND source_kind = 'code'",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt
+                    .query_map([project_id], |r| r.get::<_, String>(0))
+                    .map_err(StorageError::from)?;
+                let mut orphans = Vec::new();
+                for row in rows {
+                    let source_id = row.map_err(StorageError::from)?;
+                    let repo = source_id.strip_prefix("codevec:").unwrap_or(&source_id);
+                    if !active_repo_ids.iter().any(|r| r == repo) {
+                        orphans.push(source_id);
+                    }
+                }
+                drop(stmt);
+                if orphans.is_empty() {
+                    return Ok::<usize, StorageError>(0);
+                }
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(StorageError::from)?;
+                let mut deleted = 0usize;
+                for sid in &orphans {
+                    deleted += tx
+                        .execute(
+                            "DELETE FROM index_cursors WHERE project_id = ?1 AND source_id = ?2",
+                            params![project_id, sid],
+                        )
+                        .map_err(StorageError::from)?;
+                }
+                tx.commit().map_err(StorageError::from)?;
+                Ok(deleted)
+            })
+            .map_err(CodeGraphError::from)
     }
 
     /// Résout `clone_url`, `branch` et `token_env` depuis `repos.yaml` lorsque `cmd.clone_url`
@@ -198,7 +319,7 @@ impl CodeGraphEngine {
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty());
 
-        let (clone_url, branch, auth_token_env) = match explicit_url {
+        let (clone_url, branch, auth_token_env, optional) = match explicit_url {
             Some(url) => {
                 let configured = pack.repos.find_by_id(trimmed_repo);
                 // Le jeton déclaré d'un dépôt ne part que vers l'adresse déclarée de ce dépôt.
@@ -210,6 +331,7 @@ impl CodeGraphEngine {
                     cmd.branch
                         .or_else(|| configured.and_then(|r| r.codegraph.branch.clone())),
                     cmd.auth_token_env.or(configured_token),
+                    configured.is_some_and(|r| r.codegraph.optional),
                 )
             }
             None => {
@@ -223,6 +345,7 @@ impl CodeGraphEngine {
                     repo.source.clone_url.clone(),
                     cmd.branch.or_else(|| repo.codegraph.branch.clone()),
                     cmd.auth_token_env.or_else(|| repo.source.token_env.clone()),
+                    repo.codegraph.optional,
                 )
             }
         };
@@ -233,6 +356,7 @@ impl CodeGraphEngine {
             clone_url,
             branch,
             auth_token_env,
+            optional,
         })
     }
 
@@ -274,6 +398,7 @@ impl CodeGraphEngine {
                 clone_url: repo.source.clone_url.clone(),
                 branch: repo.codegraph.branch.clone(),
                 auth_token_env: repo.source.token_env.clone(),
+                optional: repo.codegraph.optional,
             };
             match self.reindex_remote(actor, &req) {
                 Ok(rep) => reports.push(rep),
@@ -353,6 +478,7 @@ impl CodeGraphEngine {
             files_removed: 0,
             symbols_indexed: 0,
             edges_indexed: 0,
+            skipped_unchanged: false,
             vector_sync: None,
             vector_sync_warning: None,
         };
@@ -449,7 +575,10 @@ impl CodeGraphEngine {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StorageError::from)?;
             let alias = qdrant_collection_alias(project_id, "code");
-            let fingerprint = head_commit.as_deref().unwrap_or("directory");
+            let fingerprint = head_commit
+                .as_deref()
+                .map(|h| cursor_fingerprint(h, &opts.ignore_patterns))
+                .unwrap_or_else(|| "directory".to_string());
             tx.execute(
                 "INSERT INTO index_cursors
                     (project_id, source_id, source_kind, collection_alias, active_collection, model_fingerprint, last_fingerprint)
@@ -812,6 +941,19 @@ impl CodeGraphEngine {
         query_text: &str,
         max_symbols: usize,
     ) -> Result<Option<CodeGraphSlice>, CodeGraphError> {
+        self.build_context_slice_filtered(project_id, query_text, max_symbols, &[], &[])
+    }
+
+    /// Variante de [`Self::build_context_slice`] filtrée par dépôts et langages issus des
+    /// domaines de la tâche (D021, A2=a).
+    pub fn build_context_slice_filtered(
+        &self,
+        project_id: &str,
+        query_text: &str,
+        max_symbols: usize,
+        repo_ids: &[String],
+        languages: &[&str],
+    ) -> Result<Option<CodeGraphSlice>, CodeGraphError> {
         let terms = extract_query_terms(query_text);
         if terms.is_empty() {
             return Ok(None);
@@ -823,30 +965,59 @@ impl CodeGraphEngine {
         let mut related_tests = Vec::new();
         let mut seen_tests = BTreeSet::new();
 
+        let repo_filters: Vec<Option<&str>> = if repo_ids.is_empty() {
+            vec![None]
+        } else {
+            repo_ids.iter().map(|r| Some(r.as_str())).collect()
+        };
+        let lang_filters: Vec<Option<&str>> = if languages.is_empty() {
+            vec![None]
+        } else {
+            languages.iter().copied().map(Some).collect()
+        };
+
         for term in terms {
             if symbols.len() >= cap {
                 break;
             }
-            let found = self.search_symbols(project_id, &term, None, 4)?;
-            for sym in found {
-                if sym.kind == SymbolKind::Module {
-                    continue;
-                }
-                if seen.insert(sym.id) {
-                    if let Ok(incoming) = self.callers(project_id, &sym.name, 5) {
-                        for rel in incoming {
-                            if rel.edge_kind == EdgeKind::Tests {
-                                if let Some(test_sym) = rel.symbol {
-                                    if seen_tests.insert(test_sym.id) && related_tests.len() < 6 {
-                                        related_tests.push(test_sym);
+            for &repo_opt in &repo_filters {
+                for &lang_opt in &lang_filters {
+                    if symbols.len() >= cap {
+                        break;
+                    }
+                    let found = self.search_symbols_filtered(
+                        project_id,
+                        &term,
+                        SymbolSearchFilter {
+                            repo_id: repo_opt,
+                            language: lang_opt,
+                            path_prefix: None,
+                        },
+                        4,
+                    )?;
+                    for sym in found {
+                        if sym.kind == SymbolKind::Module {
+                            continue;
+                        }
+                        if seen.insert(sym.id) {
+                            if let Ok(incoming) = self.callers(project_id, &sym.name, 5) {
+                                for rel in incoming {
+                                    if rel.edge_kind == EdgeKind::Tests {
+                                        if let Some(test_sym) = rel.symbol {
+                                            if seen_tests.insert(test_sym.id)
+                                                && related_tests.len() < 6
+                                            {
+                                                related_tests.push(test_sym);
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            symbols.push(sym);
+                            if symbols.len() >= cap {
+                                break;
+                            }
                         }
-                    }
-                    symbols.push(sym);
-                    if symbols.len() >= cap {
-                        break;
                     }
                 }
             }
@@ -865,17 +1036,42 @@ impl CodeGraphEngine {
 
     /// Enrichit le champ `context_bundle` d'un paquet JSON *Just-In-Time* avec la tranche
     /// structurelle pertinente du graphe de code (sans échouer si le graphe est vide).
+    /// Respecte la pertinence par profil et domaines (D021, A2=a) : n'injecte aucun symbole code
+    /// sur une tâche purement documentaire ou de pilotage.
     pub fn enrich_task_context(&self, packet: &mut crate::domain::TaskContextPacket) {
+        let known_repos: Vec<String> = self
+            .packs
+            .get(&packet.project_id)
+            .map(|p| p.repos.repositories.iter().map(|r| r.id.clone()).collect())
+            .unwrap_or_default();
+
+        if is_non_code_task(
+            packet.task.profile.as_str(),
+            &packet.task.domains,
+            &known_repos,
+        ) {
+            return;
+        }
+
+        let (target_repos, target_langs) = domain_code_filters(&packet.task.domains, &known_repos);
         let mut query = packet.task.title.clone();
         if let Some(next) = &packet.task.next_action {
             query.push(' ');
             query.push_str(next);
         }
         for domain in &packet.task.domains {
-            query.push(' ');
-            query.push_str(domain);
+            if !is_non_code_domain(domain) {
+                query.push(' ');
+                query.push_str(domain);
+            }
         }
-        if let Ok(Some(slice)) = self.build_context_slice(&packet.project_id, &query, 8) {
+        if let Ok(Some(slice)) = self.build_context_slice_filtered(
+            &packet.project_id,
+            &query,
+            8,
+            &target_repos,
+            &target_langs,
+        ) {
             if let Ok(val) = serde_json::to_value(slice) {
                 packet.context_bundle = Some(val);
             }
@@ -1160,6 +1356,43 @@ fn resolve_internal_edge_targets(
     Ok(())
 }
 
+fn remote_head_commit(
+    clone_url: &str,
+    provider: Option<GitProviderKind>,
+    branch: Option<&str>,
+    token: Option<&str>,
+) -> Result<Option<String>, CodeGraphError> {
+    let trimmed_url = clone_url.trim();
+    if trimmed_url.starts_with('-') || trimmed_url.to_ascii_lowercase().starts_with("ext::") {
+        return Err(CodeGraphError::InvalidInput(
+            "adresse de clonage refusée (option ou transport ext::)".to_string(),
+        ));
+    }
+    let mut cmd = Command::new("git");
+    apply_git_http_auth(&mut cmd, clone_url, provider, token);
+    cmd.arg("ls-remote");
+    if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--heads").arg("--").arg(clone_url);
+        cmd.arg(format!("refs/heads/{br}"));
+    } else {
+        cmd.arg("--").arg(clone_url).arg("HEAD");
+    }
+    let output = cmd.output()?;
+    if !output.status.success() {
+        let sanitized = sanitize_git_stderr(&output.stderr, &[token], 3);
+        return Err(CodeGraphError::GitFetch(sanitized));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sha = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .map(str::trim)
+        .filter(|s| s.len() >= 40 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_string);
+    Ok(sha)
+}
+
 fn shallow_clone_into(
     clone_url: &str,
     provider: Option<GitProviderKind>,
@@ -1215,6 +1448,122 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+/// Empreinte de curseur `index_cursors` pour le court-circuit `git ls-remote` (D021).
+/// Conserve le SHA brut lorsque `ignore_patterns` est vide (rétro-compatibilité SQLite 100 %),
+/// et suffixe une empreinte courte des motifs d'exclusion sinon afin qu'un changement de filtre
+/// invalide automatiquement le court-circuit sans exiger `force: true`.
+fn cursor_fingerprint(head: &str, ignore_patterns: &[String]) -> String {
+    if ignore_patterns.is_empty() {
+        return head.to_string();
+    }
+    let mut sorted: Vec<&str> = ignore_patterns.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut hasher = Sha256::new();
+    for pat in sorted {
+        hasher.update(pat.as_bytes());
+        hasher.update(b"\n");
+    }
+    let digest = hasher.finalize();
+    let mut short = String::with_capacity(16);
+    for byte in digest.iter().take(8) {
+        let _ = std::fmt::Write::write_fmt(&mut short, format_args!("{byte:02x}"));
+    }
+    format!("{head}|ign:{short}")
+}
+
+/// Domaines reconnus comme purement documentaires / pilotage / gouvernance (D021, A2=a).
+const NON_CODE_DOMAINS: &[&str] = &[
+    "doc",
+    "docs",
+    "documentation",
+    "vault",
+    "gouvernance",
+    "governance",
+    "pilotage",
+    "adr",
+    "decision",
+    "decisions",
+    "process",
+    "processus",
+    "coordination",
+    "roadmap",
+    "planification",
+    "organisation",
+    "wiki",
+    "audit-doc",
+    "conformite",
+    "compliance",
+    "strategie",
+    "strategy",
+];
+
+/// Vrai si un nom de domaine désigne un périmètre documentaire ou de gouvernance.
+pub(crate) fn is_non_code_domain(domain: &str) -> bool {
+    let lower = domain.trim().to_ascii_lowercase();
+    NON_CODE_DOMAINS.contains(&lower.as_str())
+}
+
+/// Associe un domaine à un langage AST canonique s'il en désigne un.
+fn canonical_language_from_domain(domain: &str) -> Option<&'static str> {
+    match domain.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" | "cargo" => Some("rust"),
+        "typescript" | "ts" | "tsx" => Some("typescript"),
+        "javascript" | "js" | "jsx" | "node" => Some("javascript"),
+        "python" | "py" => Some("python"),
+        "go" | "golang" => Some("go"),
+        "java" => Some("java"),
+        "c" => Some("c"),
+        "cpp" | "c++" | "cxx" => Some("cpp"),
+        "csharp" | "c_sharp" | "c#" | "cs" | "dotnet" => Some("c_sharp"),
+        _ => None,
+    }
+}
+
+/// Extrait les filtres `repo_id` et `language` correspondant aux domaines d'une tâche (D021, A2=a).
+pub(crate) fn domain_code_filters(
+    domains: &[String],
+    known_repos: &[String],
+) -> (Vec<String>, Vec<&'static str>) {
+    let mut repos = Vec::new();
+    let mut langs = Vec::new();
+    for raw in domains {
+        let d = raw.trim();
+        if d.is_empty() {
+            continue;
+        }
+        if let Some(matched_repo) = known_repos.iter().find(|r| r.eq_ignore_ascii_case(d)) {
+            if !repos.iter().any(|existing| existing == matched_repo) {
+                repos.push(matched_repo.clone());
+            }
+        }
+        if let Some(lang) = canonical_language_from_domain(d) {
+            if !langs.contains(&lang) {
+                langs.push(lang);
+            }
+        }
+    }
+    (repos, langs)
+}
+
+/// Détermine si une tâche est purement documentaire / pilotage (ne doit pas recevoir de symboles code).
+pub(crate) fn is_non_code_task(profile: &str, domains: &[String], known_repos: &[String]) -> bool {
+    let (repos, langs) = domain_code_filters(domains, known_repos);
+    if !repos.is_empty() || !langs.is_empty() {
+        return false;
+    }
+    let prof_lower = profile.trim().to_ascii_lowercase();
+    if matches!(prof_lower.as_str(), "doc" | "pilotage" | "gouvernance") {
+        return true;
+    }
+    let non_empty: Vec<&str> = domains
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    !non_empty.is_empty() && non_empty.iter().all(|d| is_non_code_domain(d))
 }
 
 fn extract_query_terms(text: &str) -> Vec<String> {

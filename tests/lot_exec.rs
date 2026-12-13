@@ -277,6 +277,8 @@ fn create_and_claim_task(
                 task_id: task.id,
                 expected_version: task.version,
                 session_id: session_id.to_string(),
+                takeover: false,
+                takeover_reason: None,
             },
         )
         .expect("claim task")

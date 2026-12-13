@@ -8,14 +8,16 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
+use crate::codegraph::ContextEnrichOptions;
 use crate::design::{
     DesignApplyCmd, DesignExportCodeCmd, DesignImportFigmaCmd, DesignInspectCmd, DesignLintCmd,
     DesignRawCallCmd, DesignScreenshotCmd,
 };
 use crate::domain::{
-    ActorContext, AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, EvidenceKind,
-    EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd, RecordEvidenceCmd, ReleaseTaskCmd,
-    RigourProfile, TaskState, TransitionTaskCmd, WaitKind,
+    ActorContext, AmendTaskCmd, CancelTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CloseReason,
+    CreateTaskCmd, EvidenceKind, EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd,
+    RecordEvidenceCmd, RejectWaitCmd, ReleaseTaskCmd, RigourProfile, TaskDetailLevel, TaskState,
+    TransitionTaskCmd, WaitKind, WaitStatus,
 };
 use crate::exec::{ExecListFilter, ExecRunCmd, ExecRunOutcome, ExecRunStatus};
 use crate::licensing::flags;
@@ -138,37 +140,70 @@ async fn execute_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(50);
-            let tasks = state
-                .engine
-                .list_tasks(project_id, state_filter, limit)
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "tasks": tasks }))
+            let include_description = args
+                .get("include_description")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let detail =
+                TaskDetailLevel::from_options(opt_str(args, "detail"), include_description);
+            match detail {
+                TaskDetailLevel::Summary => {
+                    let tasks = state
+                        .engine
+                        .list_tasks_summary(project_id, state_filter, limit)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({ "detail": detail.as_str(), "tasks": tasks }))
+                }
+                TaskDetailLevel::Full => {
+                    let tasks = state
+                        .engine
+                        .list_tasks(project_id, state_filter, limit)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({ "detail": detail.as_str(), "tasks": tasks }))
+                }
+            }
         }
         "get_task_context" => {
             let project_id = req_str(args, "project_id")?;
             let task_id = req_str(args, "task_id")?;
+            let opts = ContextEnrichOptions {
+                include_code: args.get("include_code").and_then(Value::as_bool),
+                include_vault: args.get("include_vault").and_then(Value::as_bool),
+            };
             let mut packet = state
                 .engine
                 .build_task_context(project_id, task_id)
                 .map_err(|e| e.to_string())?;
-            state.memory.enrich_task_context(&mut packet).await;
+            state
+                .memory
+                .enrich_task_context_with(&mut packet, opts)
+                .await;
             state.reporting.inject_obligations(&mut packet);
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
         "claim_task" => tool_claim_task(state, actor, args),
         "release_task" => tool_release_task(state, actor, args),
+        "cancel_task" => tool_cancel_task(state, actor, args),
         "amend_task" => tool_amend_task(state, actor, args),
         "push_urgent_task" => tool_push_urgent(state, actor, args),
         "record_evidence" => tool_record_evidence(state, actor, args),
         "transition_task" => tool_transition_task(state, actor, args),
         "open_wait" => tool_open_wait(state, actor, args),
+        "reject_wait" => tool_reject_wait(state, actor, args),
         "list_open_waits" => {
             let project_id = req_str(args, "project_id")?;
             let task_id = args.get("task_id").and_then(Value::as_str);
+            let status_filter = match opt_str(args, "status").map(str::trim) {
+                None | Some("") => Some(WaitStatus::Open),
+                Some(raw) if raw.eq_ignore_ascii_case("all") => None,
+                Some(raw) => Some(WaitStatus::from_str_slug(raw).ok_or_else(|| {
+                    format!("statut d'attente inconnu : '{raw}' (attendu : open, resolved, rejected, cancelled, all)")
+                })?),
+            };
             let waits = state
                 .engine
-                .list_open_waits(project_id, task_id, 50)
+                .list_waits(project_id, task_id, status_filter, 50)
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "waits": waits }))
         }
@@ -214,6 +249,7 @@ async fn execute_tool(
             } else {
                 Some(req_str(args, "repo_id")?.to_string())
             };
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let outcome = state
                 .reindex
                 .start(
@@ -225,6 +261,7 @@ async fn execute_tool(
                         branch: opt_str(args, "branch").map(str::to_string),
                         auth_token_env: opt_str(args, "auth_token_env").map(str::to_string),
                         trigger: crate::codegraph::JobTrigger::from_actor(actor),
+                        force,
                     },
                 )
                 .map_err(|e| e.to_string())?;
@@ -639,6 +676,11 @@ fn tool_claim_task(state: &AppState, actor: &ActorContext, args: &Value) -> Resu
             "argument requis manquant ou vide : 'session_id' (ou en-tête X-Trimtab-Session)"
                 .to_string()
         })?;
+    let takeover = args
+        .get("takeover")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let takeover_reason = opt_str(args, "takeover_reason").map(str::to_string);
     let mut eff = actor.clone();
     eff.session_id = Some(session_id.clone());
     let task = state
@@ -650,17 +692,89 @@ fn tool_claim_task(state: &AppState, actor: &ActorContext, args: &Value) -> Resu
                 task_id: req_str(args, "task_id")?.to_string(),
                 expected_version: req_i64(args, "expected_version")?,
                 session_id,
+                takeover,
+                takeover_reason,
             },
         )
         .map_err(|e| e.to_string())?;
     state.emit_event(
         project_id,
         "task",
-        "task_claimed",
+        if takeover {
+            "task_taken_over"
+        } else {
+            "task_claimed"
+        },
         Some(&task.id),
         &eff.actor,
     );
     Ok(json!(task))
+}
+
+fn tool_cancel_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
+    let close_reason = match opt_str(args, "close_reason") {
+        Some(raw) => CloseReason::from_str_slug(raw).ok_or_else(|| {
+            format!("champ 'close_reason' invalide : '{raw}' (attendu : cancelled, duplicate, obsolete)")
+        })?,
+        None => {
+            if opt_str(args, "duplicate_of")
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+            {
+                CloseReason::Duplicate
+            } else {
+                CloseReason::Cancelled
+            }
+        }
+    };
+    let task = state
+        .engine
+        .cancel_task(
+            &eff,
+            CancelTaskCmd {
+                project_id: project_id.clone(),
+                task_id: req_str(args, "task_id")?.to_string(),
+                expected_version: req_i64(args, "expected_version")?,
+                close_reason,
+                reason: opt_str(args, "reason").unwrap_or_default().to_string(),
+                duplicate_of: opt_str(args, "duplicate_of").map(str::to_string),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_cancelled",
+        Some(&task.id),
+        &eff.actor,
+    );
+    Ok(json!(task))
+}
+
+fn tool_reject_wait(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
+    let wait = state
+        .engine
+        .reject_wait(
+            &eff,
+            RejectWaitCmd {
+                project_id: project_id.clone(),
+                wait_id: req_str(args, "wait_id")?.to_string(),
+                reason: req_str(args, "reason")?.to_string(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "wait",
+        "wait_rejected",
+        Some(&wait.id),
+        &eff.actor,
+    );
+    Ok(json!(wait))
 }
 
 fn tool_release_task(
@@ -1125,26 +1239,30 @@ pub(crate) fn tools_catalog() -> Value {
         },
         {
             "name": "get_task_context",
-            "description": "Retourne le paquet JSON Just-In-Time (règles actives, portes suivantes, attentes bloquantes).",
+            "description": "Retourne le paquet JSON Just-In-Time (règles actives du pack, portes suivantes, attentes bloquantes, contexte code/vault filtré selon profil et domaines).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id"],
                 "properties": {
                     "project_id": { "type": "string" },
-                    "task_id": { "type": "string" }
+                    "task_id": { "type": "string" },
+                    "include_code": { "type": "boolean", "description": "Forcer l'inclusion (true) ou l'exclusion (false) des symboles code (auto par défaut selon profil/domaines)." },
+                    "include_vault": { "type": "boolean", "description": "Forcer l'inclusion (true) ou l'exclusion (false) des extraits vault (true par défaut)." }
                 }
             }
         },
         {
             "name": "list_tasks",
-            "description": "Liste les tâches d'un projet.",
+            "description": "Liste les tâches d'un projet en mode résumé compact par défaut (sans description, avec open_waits_count). Passer detail='full' ou include_description=true pour les descriptions complètes.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
                 "properties": {
                     "project_id": { "type": "string" },
                     "state": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer" },
+                    "detail": { "type": "string", "enum": ["summary", "full"] },
+                    "include_description": { "type": "boolean" }
                 }
             }
         },
@@ -1158,7 +1276,7 @@ pub(crate) fn tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "title": { "type": "string" },
                     "description": { "type": "string" },
-                    "profile": { "type": "string", "enum": ["leger", "standard", "critique"] },
+                    "profile": { "type": "string", "description": "Profil de rigueur (ex. leger, standard, critique, doc, pilotage, ou profil personnalisé déclaré dans protocols.yaml)." },
                     "domains": { "type": "array", "items": { "type": "string" } },
                     "session_id": { "type": "string", "description": "Identifiant de session propriétaire optionnel (sinon en-tête X-Trimtab-Session)." }
                 }
@@ -1166,7 +1284,7 @@ pub(crate) fn tools_catalog() -> Value {
         },
         {
             "name": "claim_task",
-            "description": "Revendique une tâche pour une session agent avec verrou optimiste (aligné sur session_id ou X-Trimtab-Session).",
+            "description": "Revendique une tâche pour une session agent avec verrou optimiste. Utiliser takeover=true + takeover_reason pour reprendre proprement et avec audit une tâche détenue par une session morte.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version"],
@@ -1174,7 +1292,9 @@ pub(crate) fn tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "task_id": { "type": "string" },
                     "expected_version": { "type": "integer" },
-                    "session_id": { "type": "string", "description": "Identifiant de session (optionnel si l'en-tête X-Trimtab-Session est défini)." }
+                    "session_id": { "type": "string", "description": "Identifiant de session (optionnel si l'en-tête X-Trimtab-Session est défini)." },
+                    "takeover": { "type": "boolean", "description": "Autorise la reprise auditée d'une tâche détenue par une autre session (exige takeover_reason)." },
+                    "takeover_reason": { "type": "string", "description": "Motif de la reprise (obligatoire si takeover=true)." }
                 }
             }
         },
@@ -1193,8 +1313,25 @@ pub(crate) fn tools_catalog() -> Value {
             }
         },
         {
+            "name": "cancel_task",
+            "description": "Annule proprement une tâche ou la marque comme doublon (état terminal 'annulee') sans exiger de portes techniques. Un motif est obligatoire ; un agent reste bloqué si une attente bloquante humaine est ouverte (D010).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "task_id", "expected_version", "reason"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "expected_version": { "type": "integer" },
+                    "close_reason": { "type": "string", "enum": ["cancelled", "duplicate", "obsolete"] },
+                    "reason": { "type": "string" },
+                    "duplicate_of": { "type": "string", "description": "ID de la tâche canonique si close_reason='duplicate'." },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
             "name": "amend_task",
-            "description": "Amende une tâche active.",
+            "description": "Amende une tâche active (tous champs soumis au même contrôle d'ownership et verrou optimiste).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version"],
@@ -1204,6 +1341,9 @@ pub(crate) fn tools_catalog() -> Value {
                     "expected_version": { "type": "integer" },
                     "title": { "type": "string" },
                     "description_append": { "type": "string" },
+                    "domains": { "type": "array", "items": { "type": "string" } },
+                    "git_branch": { "type": "string" },
+                    "base_commit": { "type": "string" },
                     "next_action": { "type": "string" },
                     "session_id": { "type": "string", "description": "Session propriétaire de la tâche (optionnel si X-Trimtab-Session correspond)." }
                 }
@@ -1275,14 +1415,28 @@ pub(crate) fn tools_catalog() -> Value {
             }
         },
         {
+            "name": "reject_wait",
+            "description": "Refuse une attente utilisateur (statut 'rejected') avec motif. Rôle human strictement requis si blocking=true (D010).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "wait_id", "reason"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "wait_id": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }
+        },
+        {
             "name": "list_open_waits",
-            "description": "Liste les attentes utilisateur ouvertes d'un projet.",
+            "description": "Liste les attentes utilisateur d'un projet (ouvertes par défaut ; passer status='rejected'|'resolved'|'cancelled'|'all' pour l'historique).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
                 "properties": {
                     "project_id": { "type": "string" },
-                    "task_id": { "type": "string" }
+                    "task_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "resolved", "rejected", "cancelled", "all"] }
                 }
             }
         },
@@ -1322,7 +1476,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "all": { "type": "boolean" },
                     "clone_url": { "type": "string" },
                     "branch": { "type": "string" },
-                    "auth_token_env": { "type": "string" }
+                    "auth_token_env": { "type": "string" },
+                    "force": { "type": "boolean", "description": "Contourne le contrôle HEAD (git ls-remote) pour forcer un recalcul complet." }
                 }
             }
         },

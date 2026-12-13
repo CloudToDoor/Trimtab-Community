@@ -22,8 +22,9 @@ use crate::inference::{
 };
 use crate::mcp::tools_catalog;
 use crate::pack::{
+    is_allowed_pack_file, promote_pack_to_overlay, update_single_pack_file,
     validate_and_render_draft, write_project_pack_to_data_dir, PackRegistry, PackSource,
-    PackWriteError, ProjectPackDraft,
+    PackWriteError, ProjectPackDraft, ALLOWED_PACK_FILES,
 };
 use crate::storage::backup::BackupSnapshot;
 use crate::storage::protocol::{insert_audit, AuditEntry};
@@ -73,7 +74,7 @@ pub async fn admin_overview(
             name: pack.manifest.name.clone(),
             description: pack.manifest.description.clone(),
             source: pack.source.as_str(),
-            editable: pack.source == PackSource::DataWritable,
+            editable: pack.source.is_editable(),
             pack_id: pack.manifest.id.clone(),
             pack_sha256: pack.sha256.clone(),
             qdrant_prefix: pack.qdrant_prefix.clone(),
@@ -179,7 +180,7 @@ pub async fn inspect_project_pack(
     Ok(Json(json!({
         "project_id": pack.project_id,
         "source": pack.source.as_str(),
-        "editable": pack.source == PackSource::DataWritable,
+        "editable": pack.source.is_editable(),
         "qdrant_prefix": pack.qdrant_prefix,
         "sha256": pack.sha256,
         "yaml_files": pack.yaml_files,
@@ -293,14 +294,14 @@ pub async fn update_project_pack(
         ));
     };
 
-    if existing.source != PackSource::DataWritable {
+    if !existing.source.is_editable() {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({
                 "error": "readonly_config_pack",
                 "message": format!(
-                    "le projet '{}' provient de /config/packs:ro et ne peut pas être écrasé depuis l'UI ; créez un nouveau projet ou modifiez le répertoire monté",
-                    project_id
+                    "le projet '{}' provient de /config/packs:ro et ne peut pas être écrasé directement ; utilisez POST /v1/admin/projects/{}/pack/promote-overlay ou modifiez le répertoire monté",
+                    project_id, project_id
                 )
             })),
         ));
@@ -420,15 +421,73 @@ fn map_pack_write_error(err: PackWriteError) -> ApiErrorResponse {
     )
 }
 
-/// `POST /v1/admin/packs/reload` : recharge atomiquement tous les packs YAML (`/config/packs:ro` + `/data/packs`, humain uniquement, D010).
+#[derive(Debug, Default, Deserialize)]
+pub struct ReloadPacksQuery {
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WritePackFileBody {
+    pub content: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `POST /v1/admin/packs/reload` : valide et recharge atomiquement tous les packs YAML
+/// (`/config/packs:ro` + `/data/packs`, humain uniquement, D010).
+/// Avec `?dry_run=true`, valide sur disque et retourne le diff (`added`, `removed`, `changed`)
+/// sans modifier l'état actif (D021, A8=a).
 pub async fn reload_packs(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<ReloadPacksQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
     require_human_admin(&actor)?;
 
-    let reloaded_arc = reload_merged_into_state(&state, &actor, "admin_packs_reloaded", "")?;
+    let before = state.packs.snapshot();
+    let data_dir = state.config.data_packs_dir();
+    let candidate =
+        PackRegistry::load_merged(&state.config.packs_dir, Some(&data_dir)).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_pack",
+                    "message": e.to_string()
+                })),
+            )
+        })?;
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    for (id, next_pack) in &candidate.projects {
+        match before.projects.get(id) {
+            None => added.push(id.clone()),
+            Some(prev) if prev.sha256 != next_pack.sha256 || prev.source != next_pack.source => {
+                changed.push(json!({
+                    "project_id": id,
+                    "before_sha256": prev.sha256,
+                    "after_sha256": next_pack.sha256,
+                    "before_source": prev.source.as_str(),
+                    "after_source": next_pack.source.as_str(),
+                }));
+            }
+            Some(_) => {}
+        }
+    }
+    for id in before.projects.keys() {
+        if !candidate.projects.contains_key(id) {
+            removed.push(id.clone());
+        }
+    }
+
+    let reloaded_arc = if q.dry_run {
+        Arc::new(candidate)
+    } else {
+        reload_merged_into_state(&state, &actor, "admin_packs_reloaded", "")?
+    };
 
     let projects: Vec<Value> = reloaded_arc
         .projects
@@ -437,6 +496,7 @@ pub async fn reload_packs(
             json!({
                 "project_id": p.project_id,
                 "source": p.source.as_str(),
+                "editable": p.source.is_editable(),
                 "pack_id": p.manifest.id,
                 "sha256": p.sha256,
                 "qdrant_prefix": p.qdrant_prefix
@@ -445,10 +505,311 @@ pub async fn reload_packs(
         .collect();
 
     Ok(Json(json!({
-        "reloaded": true,
+        "reloaded": !q.dry_run,
+        "dry_run": q.dry_run,
         "projects_count": projects.len(),
         "merge_conflicts": reloaded_arc.merge_conflicts,
+        "diff": {
+            "added": added,
+            "removed": removed,
+            "changed": changed,
+        },
         "projects": projects
+    })))
+}
+
+/// `GET /v1/admin/projects/{project_id}/pack/files` : liste les fichiers YAML du pack actif.
+pub async fn list_pack_files(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+
+    let mut files = Vec::new();
+    for &name in ALLOWED_PACK_FILES {
+        let path = pack.source_dir.join(name);
+        let exists = path.is_file();
+        let size_bytes = if exists {
+            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        files.push(json!({
+            "name": name,
+            "exists": exists,
+            "size_bytes": size_bytes,
+            "editable": pack.source.is_editable(),
+        }));
+    }
+
+    Ok(Json(json!({
+        "project_id": pack.project_id,
+        "source": pack.source.as_str(),
+        "editable": pack.source.is_editable(),
+        "sha256": pack.sha256,
+        "files": files
+    })))
+}
+
+/// `GET /v1/admin/projects/{project_id}/pack/files/{file_name}` : lit le contenu YAML brut d'un
+/// fichier de pack (liste blanche stricte, zéro secret car secrets référencés par `*_env`).
+pub async fn read_pack_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, file_name)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    if !is_allowed_pack_file(&file_name) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_file",
+                "message": format!(
+                    "fichier de pack non autorisé : '{file_name}' (autorisés : {})",
+                    ALLOWED_PACK_FILES.join(", ")
+                )
+            })),
+        ));
+    }
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+    let path = pack.source_dir.join(&file_name);
+    if !path.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("fichier '{file_name}' absent du pack '{project_id}'")
+            })),
+        ));
+    }
+    let content = std::fs::read_to_string(&path).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "io_error", "message": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "project_id": pack.project_id,
+        "file_name": file_name,
+        "source": pack.source.as_str(),
+        "editable": pack.source.is_editable(),
+        "sha256": pack.sha256,
+        "content": content
+    })))
+}
+
+/// `PUT /v1/admin/projects/{project_id}/pack/files/{file_name}` : valide et met à jour un fichier
+/// YAML unique du pack (humain uniquement, écriture atomique + reload immédiat, D010/D021 A8=a).
+pub async fn write_pack_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, file_name)): Path<(String, String)>,
+    Json(body): Json<WritePackFileBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    if !is_allowed_pack_file(&file_name) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_file",
+                "message": format!(
+                    "fichier de pack non autorisé : '{file_name}' (autorisés : {})",
+                    ALLOWED_PACK_FILES.join(", ")
+                )
+            })),
+        ));
+    }
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+    if !pack.source.is_editable() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "readonly_config_pack",
+                "message": format!(
+                    "le projet '{}' est monté en lecture seule (/config/packs:ro) ; appelez d'abord POST /v1/admin/projects/{}/pack/promote-overlay pour créer un overlay éditable dans /data/packs",
+                    project_id, project_id
+                )
+            })),
+        ));
+    }
+
+    let (before_sha, after_sha, changed) =
+        update_single_pack_file(&pack, &file_name, &body.content, body.dry_run).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_pack",
+                    "message": e.to_string()
+                })),
+            )
+        })?;
+
+    if !body.dry_run {
+        let _ = reload_merged_into_state(&state, &actor, "admin_pack_file_updated", &project_id)?;
+        let details = json!({
+            "file_name": file_name,
+            "sha256_before": before_sha,
+            "sha256_after": after_sha,
+            "changed": changed,
+        })
+        .to_string();
+        let _ = state.db.with_conn::<(), StorageError>(|conn| {
+            let tx = conn.transaction()?;
+            let _ = insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id: &project_id,
+                    entity_type: "project",
+                    entity_id: &project_id,
+                    action: "admin_pack_file_updated",
+                    actor: &actor,
+                    pack_sha256: Some(&after_sha),
+                    details_json: &details,
+                },
+            );
+            tx.commit()?;
+            Ok(())
+        });
+    }
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "file_name": file_name,
+        "updated": !body.dry_run,
+        "dry_run": body.dry_run,
+        "valid": true,
+        "changed": changed,
+        "sha256_before": before_sha,
+        "sha256_after": after_sha
+    })))
+}
+
+/// `POST /v1/admin/projects/{project_id}/pack/promote-overlay` : copie un pack `/config/packs:ro`
+/// dans `/data/packs/<id>` avec marqueur `.trimtab-overlay` et recharge à chaud (humain, D021 A8=a).
+pub async fn promote_pack_overlay(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+    if pack.source.is_editable() {
+        return Ok(Json(json!({
+            "promoted": false,
+            "already_editable": true,
+            "project_id": pack.project_id,
+            "source": pack.source.as_str(),
+            "sha256": pack.sha256
+        })));
+    }
+
+    let data_dir = state.config.data_packs_dir();
+    let promoted = promote_pack_to_overlay(&pack, &data_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "overlay_error", "message": e.to_string() })),
+        )
+    })?;
+    let _ = reload_merged_into_state(&state, &actor, "admin_pack_overlay_promoted", &project_id)?;
+
+    Ok(Json(json!({
+        "promoted": true,
+        "project_id": promoted.project_id,
+        "source": promoted.source.as_str(),
+        "editable": true,
+        "sha256": promoted.sha256
+    })))
+}
+
+/// `DELETE /v1/admin/projects/{project_id}/pack/overlay` : supprime l'overlay `/data/packs/<id>`
+/// et revient immédiatement au pack immuable `/config/packs:ro` (humain uniquement, D021 A8=a).
+pub async fn remove_pack_overlay(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+    if pack.source != PackSource::DataOverlay {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "not_an_overlay",
+                "message": format!(
+                    "le projet '{}' n'est pas un overlay (source={})",
+                    project_id,
+                    pack.source.as_str()
+                )
+            })),
+        ));
+    }
+
+    let overlay_dir = state.config.data_packs_dir().join(&project_id);
+    if overlay_dir.is_dir() {
+        std::fs::remove_dir_all(&overlay_dir).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "io_error", "message": e.to_string() })),
+            )
+        })?;
+    }
+    let reloaded =
+        reload_merged_into_state(&state, &actor, "admin_pack_overlay_removed", &project_id)?;
+    let restored = reloaded.projects.get(&project_id);
+
+    Ok(Json(json!({
+        "removed": true,
+        "project_id": project_id,
+        "source": restored.map(|p| p.source.as_str()),
+        "sha256": restored.map(|p| p.sha256.as_str())
     })))
 }
 

@@ -275,7 +275,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names.len(), 46, "catalogue MCP : {names:?}");
+    assert_eq!(names.len(), 48, "catalogue MCP : {names:?}");
     for expected in [
         "report_trimtab_issue",
         "confirm_trimtab_report",

@@ -21,7 +21,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
@@ -293,6 +293,10 @@ pub fn router(state: AppState) -> Router {
             post(handlers::release_task),
         )
         .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/cancel",
+            post(handlers::cancel_task),
+        )
+        .route(
             "/v1/projects/{project_id}/tasks/{task_id}/amend",
             post(handlers::amend_task),
         )
@@ -315,6 +319,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/waits/{wait_id}/resolve",
             post(handlers::resolve_wait),
+        )
+        .route(
+            "/v1/projects/{project_id}/waits/{wait_id}/reject",
+            post(handlers::reject_wait),
         )
         .route(
             "/v1/projects/{project_id}/inbox",
@@ -471,6 +479,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/admin/projects/{project_id}/pack",
             get(admin_handlers::inspect_project_pack),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/pack/files",
+            get(admin_handlers::list_pack_files),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/pack/files/{file_name}",
+            get(admin_handlers::read_pack_file).put(admin_handlers::write_pack_file),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/pack/promote-overlay",
+            post(admin_handlers::promote_pack_overlay),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/pack/overlay",
+            delete(admin_handlers::remove_pack_overlay),
         )
         .route(
             "/v1/admin/inference/discover",

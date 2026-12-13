@@ -104,7 +104,13 @@ function fmtUptime(s) {
   return h ? `${h} h ${String(m).padStart(2, "0")}` : m ? `${m} min ${sec} s` : `${sec} s`;
 }
 
-const PROFILE_LABEL = { leger: "léger", standard: "standard", critique: "critique" };
+const PROFILE_LABEL = {
+  leger: "léger",
+  standard: "standard",
+  critique: "critique",
+  doc: "doc",
+  pilotage: "pilotage"
+};
 const ROLE_LABEL = { human: "humain", agent: "agent" };
 const GATE_STATUS_LABEL = { passed: "validée", failed: "en échec", pending: "en attente" };
 
@@ -1139,7 +1145,7 @@ async function refreshAll(opts = {}) {
 }
 
 function renderAll() {
-  const activeTasks = state.tasks.filter(t => !["suspendue", "clos"].includes(t.state));
+  const activeTasks = state.tasks.filter(t => !["suspendue", "clos", "annulee"].includes(t.state));
   const openInbox = state.inbox.filter(i => i.status === "new" || i.status === "triaged");
   const metrics = state.packDetail?.metrics || {};
 
@@ -1232,7 +1238,7 @@ function renderDashboard(m, activeTasks, openInbox) {
     ? state.waits.slice(0, 4).map(waitCardHtml).join("")
     : '<div class="empty">Aucune validation en attente — voie libre.</div>';
 
-  const recentTasks = state.tasks.filter(t => t.state !== "clos").slice(0, 5);
+  const recentTasks = state.tasks.filter(t => !["clos", "annulee"].includes(t.state)).slice(0, 5);
   $("dashTasksList").innerHTML = recentTasks.length
     ? recentTasks.map(t => `
       <div class="item-card clickable" data-open-task="${esc(t.id)}">
@@ -1359,13 +1365,14 @@ function renderKanban() {
     ["execution", "Exécution"],
     ["verification", "Vérification"],
     ["suspendue", "En pause"],
-    ["clos", "Clos"]
+    ["clos", "Clos"],
+    ["annulee", "Annulée"]
   ];
   const prof = $("taskProfileFilter").value;
   const q = $("taskSearchInput").value.trim().toLowerCase();
   const filtered = state.tasks.filter(t => {
     if (prof && t.profile !== prof) return false;
-    if (q && !`${t.id} ${t.title} ${t.description}`.toLowerCase().includes(q)) return false;
+    if (q && !`${t.id} ${t.title} ${t.description || ""} ${t.next_action || ""}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -1604,14 +1611,17 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
     <button class="sm" id="btnRecordEvidence">+ Preuve</button>
     <button class="sm" id="btnClaimTask">${t.owner_session === viewer.sessionId ? "Re-revendiquer" : "Revendiquer"}</button>
     ${t.owner_session ? '<button class="sm" id="btnReleaseTask">Libérer</button>' : ""}
-    <button class="sm" id="btnAmendTask">Amender</button>
-    ${!["clos", "suspendue", "en_attente_utilisateur"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">Urgence</button>' : ""}
+    ${!["clos", "annulee"].includes(t.state) ? '<button class="sm" id="btnAmendTask">Amender</button>' : ""}
+    ${!["clos", "annulee", "suspendue", "en_attente_utilisateur"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">Urgence</button>' : ""}
+    ${!["clos", "annulee"].includes(t.state) ? '<button class="sm danger" id="btnCancelTask">Annuler</button>' : ""}
     <button class="sm" id="btnRunJitFromTask">JiT Tests</button>
     <button class="sm" id="btnCopyJitJson">JSON</button>
   `;
 
   const blockerBannerHtml = t.state === "clos"
     ? `<div class="blocker-box ok"><strong>✓ Tâche close</strong><div class="meta">Toutes les portes du profil « ${esc(profileLabel(t.profile))} » ont été validées.</div></div>`
+    : t.state === "annulee"
+      ? `<div class="blocker-box warn"><strong>⊘ Tâche annulée (${esc(t.close_reason || "cancelled")})</strong><div class="meta">${t.duplicate_of ? `Doublon de ${esc(t.duplicate_of)} • ` : ""}${esc(t.next_action || "Clôture sans exécution")}</div></div>`
     : blockers.length
       ? `<div class="blocker-box ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">
           <div class="between">
@@ -1663,6 +1673,14 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       </div>`
     : "";
 
+  const recentRejected = (jit.recent_wait_outcomes || []).filter(w => w.status === "rejected");
+  const recentOutcomesHtml = recentRejected.length
+    ? `<div class="item-card warn">
+        <div class="between"><strong>Attentes récemment refusées (${recentRejected.length})</strong><span class="badge danger">Refus humain</span></div>
+        ${recentRejected.map(w => `<div class="meta" style="margin-top:6px"><strong class="mono">${esc(w.id)}</strong> — ${esc(w.resolution_note || "Refusée")} <span style="opacity:.7">(${esc(w.resolved_by_actor || "humain")})</span></div>`).join("")}
+      </div>`
+    : "";
+
   $("taskInspectorBody").innerHTML = `
     <div style="display:flex;flex-direction:column;gap:14px">
       <div>
@@ -1681,6 +1699,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       ${renderTaskTrajectoryHtml(t, gatesNext)}
       ${blockerBannerHtml}
       ${inlineWaitsHtml}
+      ${recentOutcomesHtml}
 
       <div class="item-card">
         <div class="between">
@@ -1804,6 +1823,27 @@ function wireTaskInspectorButtons(task, gatesNext, missingHumanGates = []) {
   });
 
   byId("btnRecordEvidence")?.addEventListener("click", () => openEvidenceModalForGate(task, gatesNext, null));
+
+  byId("btnCancelTask")?.addEventListener("click", () => {
+    openModal(`Annuler / marquer doublon : ${task.id}`, `<form style="display:flex;flex-direction:column;gap:12px">
+      <div class="field"><label>Motif normalisé</label><select name="close_reason"><option value="cancelled" selected>Annulée (cancelled)</option><option value="duplicate">Doublon (duplicate)</option><option value="obsolete">Obsolète (obsolete)</option></select></div>
+      <div class="field"><label>Tâche canonique (si doublon)</label><input name="duplicate_of" placeholder="Ex : ${esc(state.project)}-T-0001"></div>
+      <div class="field"><label>Explication</label><textarea name="reason" required placeholder="Pourquoi cette tâche est-elle annulée ou en doublon ?"></textarea></div>
+      <button class="danger pill" type="submit">Confirmer l'annulation</button>
+    </form>`, async fd => {
+      await api(`/v1/projects/${p}/tasks/${tid}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({
+          expected_version: task.version,
+          close_reason: fd.get("close_reason") || "cancelled",
+          duplicate_of: (fd.get("duplicate_of") || "").trim() || null,
+          reason: (fd.get("reason") || "").trim()
+        })
+      });
+      toast(`Tâche ${task.id} annulée`, "ok");
+      await refreshAll();
+    });
+  });
 
   byId("btnAmendTask")?.addEventListener("click", () => {
     openModal(`Amender ${task.id}`, `<form style="display:flex;flex-direction:column;gap:12px">
@@ -2065,6 +2105,7 @@ function waitCardHtml(w) {
         ${allGateIds.map(gid => `<option value="${esc(gid)}" ${gid === preselected ? "selected" : ""}>✓ ${esc(gid)}</option>`).join("")}
       </select>` : `<input data-wait-gate="${esc(w.id)}" placeholder="gate_id (optionnel)" style="width:140px">`}
       <button class="primary sm pill" data-resolve-wait="${esc(w.id)}" ${canResolve ? "" : 'disabled title="Réservé au rôle Humain"'}>${canResolve ? "Valider" : "Humain requis"}</button>
+      <button class="danger sm pill" data-reject-wait="${esc(w.id)}" ${canResolve ? "" : 'disabled title="Réservé au rôle Humain"'}>Refuser</button>
     </div>
   </div>`;
 }
@@ -2085,7 +2126,7 @@ function renderWaitsAndInbox(openInbox) {
         </div>
         ${i.body ? `<div class="meta">${esc(i.body)}</div>` : ""}
         <div class="row">
-          <select data-inbox-prof="${esc(i.id)}"><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
+          <select data-inbox-prof="${esc(i.id)}"><option value="doc">doc</option><option value="pilotage">pilotage</option><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
           <button class="primary sm pill" data-promote-inbox="${esc(i.id)}">Promouvoir</button>
           <button class="sm ghost" data-dismiss-inbox="${esc(i.id)}">Écarter</button>
         </div>
@@ -2424,7 +2465,7 @@ function openCreateTaskModal() {
     <div class="field"><label>Description</label><textarea name="description" placeholder="Contexte et critères d'acceptation…"></textarea></div>
     <div class="grid-2" style="gap:10px">
       <div class="field"><label>Profil de rigueur</label>
-        <select name="profile"><option value="leger">Léger</option><option value="standard" selected>Standard</option><option value="critique">Critique</option></select>
+        <select name="profile"><option value="doc">Doc</option><option value="pilotage">Pilotage</option><option value="leger">Léger</option><option value="standard" selected>Standard</option><option value="critique">Critique</option></select>
       </div>
       <div class="field"><label>Domaines</label><input name="domains" placeholder="ui, api, securite"></div>
     </div>
@@ -3216,6 +3257,21 @@ document.addEventListener("click", async e => {
         method: "POST", body: JSON.stringify({ resolution_note: note, satisfies_gate_id: gate })
       });
       toast(`Validation ${wid} enregistrée`, "ok");
+      await refreshAll();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const rejWait = e.target.closest("[data-reject-wait]");
+  if (rejWait) {
+    const wid = rejWait.dataset.rejectWait;
+    const card = rejWait.closest(".item-card");
+    const reason = card?.querySelector("[data-wait-note]")?.value?.trim() || "Refusé depuis l'interface Trimtab";
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/waits/${encodeURIComponent(wid)}/reject`, {
+        method: "POST", body: JSON.stringify({ reason })
+      });
+      toast(`Attente ${wid} refusée`, "warn");
       await refreshAll();
     } catch (err) { toast(err.message, "err"); }
     return;

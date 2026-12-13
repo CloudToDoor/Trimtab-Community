@@ -1,8 +1,9 @@
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 use crate::domain::{
-    ActorContext, AuditEvent, EvidenceKind, EvidenceSource, EvidenceStatus, InboxItem, InboxStatus,
-    RigourProfile, Task, TaskEvidence, TaskState, UserWait, WaitKind, WaitStatus,
+    ActorContext, AuditEvent, CloseReason, EvidenceKind, EvidenceSource, EvidenceStatus, InboxItem,
+    InboxStatus, RigourProfile, Task, TaskEvidence, TaskState, TaskSummary, UserWait, WaitKind,
+    WaitStatus,
 };
 use crate::security::ActorRole;
 use crate::storage::StorageError;
@@ -72,7 +73,8 @@ pub fn fetch_task(
     let mut stmt = tx.prepare_cached(
         "SELECT id, project_id, title, description, profile, state, previous_state,
                 parent_task_id, owner_session, version, domains_json, git_branch,
-                base_commit, next_action, created_at, updated_at, closed_at
+                base_commit, next_action, created_at, updated_at, closed_at,
+                close_reason, duplicate_of
          FROM tasks
          WHERE project_id = ?1 AND id = ?2
          LIMIT 1",
@@ -172,6 +174,11 @@ pub fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     };
     let domains: Vec<String> = serde_json::from_str(&domains_raw).unwrap_or_default();
 
+    let close_reason_raw: Option<String> = row.get(17)?;
+    let close_reason = close_reason_raw
+        .as_deref()
+        .and_then(CloseReason::from_str_slug);
+
     Ok(Task {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -190,6 +197,62 @@ pub fn map_task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
         closed_at: row.get(16)?,
+        close_reason,
+        duplicate_of: row.get(18)?,
+    })
+}
+
+pub fn map_task_summary_row(row: &Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let profile_raw: String = row.get(3)?;
+    let state_raw: String = row.get(4)?;
+    let prev_raw: Option<String> = row.get(5)?;
+    let domains_raw: String = row.get(8)?;
+    let close_reason_raw: Option<String> = row.get(12)?;
+
+    let profile = RigourProfile::from_str_slug(&profile_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            format!("profil inconnu : {profile_raw}").into(),
+        )
+    })?;
+    let state = TaskState::from_str_slug(&state_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            format!("état inconnu : {state_raw}").into(),
+        )
+    })?;
+    let previous_state = match prev_raw {
+        Some(raw) => Some(TaskState::from_str_slug(&raw).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                5,
+                rusqlite::types::Type::Text,
+                format!("état précédent inconnu : {raw}").into(),
+            )
+        })?),
+        None => None,
+    };
+    let domains: Vec<String> = serde_json::from_str(&domains_raw).unwrap_or_default();
+    let close_reason = close_reason_raw
+        .as_deref()
+        .and_then(CloseReason::from_str_slug);
+
+    Ok(TaskSummary {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        title: row.get(2)?,
+        profile,
+        state,
+        previous_state,
+        owner_session: row.get(6)?,
+        version: row.get(7)?,
+        domains,
+        next_action: row.get(9)?,
+        updated_at: row.get(10)?,
+        open_waits_count: row.get(11)?,
+        close_reason,
+        duplicate_of: row.get(13)?,
     })
 }
 

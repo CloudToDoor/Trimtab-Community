@@ -106,6 +106,7 @@ async fn git_https_uses_basic_auth_and_never_bearer_or_leaks_secret() {
                 clone_url: format!("http://{addr}/org/private.git"),
                 branch: None,
                 auth_token_env: Some(env_name.to_string()),
+                optional: false,
             },
         )
         .expect_err("mock returns 401");

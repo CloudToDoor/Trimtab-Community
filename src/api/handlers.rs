@@ -6,11 +6,13 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::{AppState, ProjectSummary};
+use crate::codegraph::ContextEnrichOptions;
 use crate::domain::{
-    AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, DomainError, EvidenceKind,
-    EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd, PromoteInboxCmd, PushUrgentCmd,
-    RecordEvidenceCmd, ReleaseTaskCmd, ResolveWaitCmd, RigourProfile, TaskState, TransitionTaskCmd,
-    WaitKind,
+    AmendTaskCmd, CancelTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CloseReason, CreateTaskCmd,
+    DomainError, EvidenceKind, EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd,
+    PromoteInboxCmd, PushUrgentCmd, RecordEvidenceCmd, RejectWaitCmd, ReleaseTaskCmd,
+    ResolveWaitCmd, RigourProfile, TaskDetailLevel, TaskState, TransitionTaskCmd, WaitKind,
+    WaitStatus,
 };
 
 pub fn map_domain_error(err: DomainError) -> ApiErrorResponse {
@@ -45,6 +47,10 @@ pub fn map_domain_error(err: DomainError) -> ApiErrorResponse {
 pub struct TaskContextQuery {
     #[serde(default)]
     pub include_advisor: bool,
+    #[serde(default)]
+    pub include_code: Option<bool>,
+    #[serde(default)]
+    pub include_vault: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,11 +58,17 @@ pub struct ListTasksQuery {
     pub state: Option<TaskState>,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub include_description: bool,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ListWaitsQuery {
     pub task_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: usize,
 }
@@ -103,6 +115,27 @@ pub struct ClaimBody {
     pub expected_version: i64,
     #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub takeover: bool,
+    #[serde(default)]
+    pub takeover_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CancelTaskBody {
+    pub expected_version: i64,
+    #[serde(default = "default_cancel_close_reason")]
+    pub close_reason: CloseReason,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub duplicate_of: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+const fn default_cancel_close_reason() -> CloseReason {
+    CloseReason::Cancelled
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,6 +237,12 @@ pub struct ResolveWaitBody {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RejectWaitBody {
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CaptureInboxBody {
     pub title: String,
     #[serde(default)]
@@ -246,11 +285,23 @@ pub async fn list_tasks(
     Query(q): Query<ListTasksQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
-    let tasks = state
-        .engine
-        .list_tasks(&project_id, q.state, q.limit)
-        .map_err(map_domain_error)?;
-    Ok(Json(json!({ "tasks": tasks })))
+    let detail = TaskDetailLevel::from_options(q.detail.as_deref(), q.include_description);
+    match detail {
+        TaskDetailLevel::Summary => {
+            let tasks = state
+                .engine
+                .list_tasks_summary(&project_id, q.state, q.limit)
+                .map_err(map_domain_error)?;
+            Ok(Json(json!({ "detail": detail.as_str(), "tasks": tasks })))
+        }
+        TaskDetailLevel::Full => {
+            let tasks = state
+                .engine
+                .list_tasks(&project_id, q.state, q.limit)
+                .map_err(map_domain_error)?;
+            Ok(Json(json!({ "detail": detail.as_str(), "tasks": tasks })))
+        }
+    }
 }
 
 pub async fn create_task(
@@ -311,7 +362,16 @@ pub async fn get_task_context(
         .engine
         .build_task_context(&project_id, &task_id)
         .map_err(map_domain_error)?;
-    state.memory.enrich_task_context(&mut packet).await;
+    state
+        .memory
+        .enrich_task_context_with(
+            &mut packet,
+            ContextEnrichOptions {
+                include_code: q.include_code,
+                include_vault: q.include_vault,
+            },
+        )
+        .await;
     state.reporting.inject_obligations(&mut packet);
     if q.include_advisor {
         let report = if packet.task.state == TaskState::Suspendue
@@ -361,13 +421,53 @@ pub async fn claim_task(
                 task_id,
                 expected_version: body.expected_version,
                 session_id,
+                takeover: body.takeover,
+                takeover_reason: body.takeover_reason,
             },
         )
         .map_err(map_domain_error)?;
     state.emit_event(
         project_id,
         "task",
-        "task_claimed",
+        if body.takeover {
+            "task_taken_over"
+        } else {
+            "task_claimed"
+        },
+        Some(&task.id),
+        &actor.actor,
+    );
+    Ok(Json(json!(task)))
+}
+
+pub async fn cancel_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<CancelTaskBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = with_optional_session(
+        extract_actor(&headers, &state.oidc).await?,
+        body.session_id.as_deref(),
+    );
+    let task = state
+        .engine
+        .cancel_task(
+            &actor,
+            CancelTaskCmd {
+                project_id: project_id.clone(),
+                task_id,
+                expected_version: body.expected_version,
+                close_reason: body.close_reason,
+                reason: body.reason,
+                duplicate_of: body.duplicate_of,
+            },
+        )
+        .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_cancelled",
         Some(&task.id),
         &actor.actor,
     );
@@ -559,9 +659,18 @@ pub async fn list_waits(
     Query(q): Query<ListWaitsQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
+    let status_filter = match q.status.as_deref().map(str::trim) {
+        None | Some("") => Some(WaitStatus::Open),
+        Some(raw) if raw.eq_ignore_ascii_case("all") => None,
+        Some(raw) => Some(WaitStatus::from_str_slug(raw).ok_or_else(|| {
+            map_domain_error(DomainError::InvalidInput(format!(
+                "statut d'attente inconnu : '{raw}' (attendu : open, resolved, rejected, cancelled, all)"
+            )))
+        })?),
+    };
     let waits = state
         .engine
-        .list_open_waits(&project_id, q.task_id.as_deref(), q.limit)
+        .list_waits(&project_id, q.task_id.as_deref(), status_filter, q.limit)
         .map_err(map_domain_error)?;
     Ok(Json(json!({ "waits": waits })))
 }
@@ -660,6 +769,61 @@ pub async fn resolve_wait(
             obj.insert("exec_run".to_string(), json!(executed));
         }
         return Ok(Json(payload));
+    }
+
+    Ok(Json(json!(wait)))
+}
+
+pub async fn reject_wait(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, wait_id)): Path<(String, String)>,
+    Json(body): Json<RejectWaitBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    let linked_exec = state
+        .exec
+        .find_pending_by_wait_id(&project_id, &wait_id)
+        .map_err(crate::api::exec_handlers::map_exec_error)?;
+
+    let wait = state
+        .engine
+        .reject_wait(
+            &actor,
+            RejectWaitCmd {
+                project_id: project_id.clone(),
+                wait_id: wait_id.clone(),
+                reason: body.reason.clone(),
+            },
+        )
+        .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id.clone(),
+        "wait",
+        "wait_rejected",
+        Some(&wait.id),
+        &actor.actor,
+    );
+
+    if let Some(pending) = linked_exec {
+        if let Ok(rejected_run) =
+            state
+                .exec
+                .reject_run(&actor, &project_id, &pending.id, Some(&body.reason))
+        {
+            state.emit_event(
+                project_id,
+                "exec",
+                "exec.rejected",
+                Some(&rejected_run.id),
+                &actor.actor,
+            );
+            let mut payload = json!(wait);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("exec_run".to_string(), json!(rejected_run));
+            }
+            return Ok(Json(payload));
+        }
     }
 
     Ok(Json(json!(wait)))

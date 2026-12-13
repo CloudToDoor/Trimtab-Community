@@ -215,6 +215,9 @@ pub struct AdminStartBody {
     /// Un seul dépôt (relance ciblée) ; absent = tous les dépôts retenus.
     #[serde(default)]
     pub repo_id: Option<String>,
+    /// Si `true`, contourne le court-circuit HEAD `git ls-remote` et force le recalcul complet.
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// `POST /v1/admin/projects/{project_id}/reindex/jobs` : lance un job (administrateur).
@@ -239,6 +242,7 @@ pub async fn admin_start_job(
             branch: None,
             auth_token_env: None,
             trigger: JobTrigger::Human,
+            force: body.force,
         },
         false,
         None,

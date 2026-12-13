@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
 use crate::codegraph::reindex_jobs::{ReindexPhase, RepoTracker};
+use crate::codegraph::store::{domain_code_filters, is_non_code_domain, is_non_code_task};
 use crate::codegraph::vector_v14::{VectorMapQuery, VectorMapResponse};
 use crate::codegraph::viz_cache::VizMemoryCache;
 use crate::codegraph::{CodeGraphEngine, CodeGraphError, CodeSymbol, EdgeKind, SymbolSearchFilter};
@@ -25,6 +26,25 @@ use crate::storage::{Database, StorageError};
 const MAX_VAULT_FILE_BYTES: u64 = 256 * 1024;
 const MAX_CHUNK_CHARS: usize = 1200;
 const EMBED_BATCH_SIZE: usize = 16;
+/// Seuil minimal de similarité cosinus pour injecter un résultat vectoriel dans `get_task_context` (D021).
+const MIN_CONTEXT_VECTOR_SCORE: f32 = 0.25;
+
+/// Options explicites d'enrichissement contextuel de `get_task_context` (D021, A2=a).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ContextEnrichOptions {
+    /// `None` = automatique (selon profil/domaines) ; `Some(false)` coupe les symboles code.
+    pub include_code: Option<bool>,
+    /// `None` = automatique (`true`) ; `Some(false)` coupe les extraits vault.
+    pub include_vault: Option<bool>,
+}
+
+/// Filtre vectoriel interne pour la recherche de symboles code dans Qdrant (D021).
+#[derive(Debug, Clone, Copy, Default)]
+struct CodeVectorFilter<'a> {
+    repo_ids: &'a [String],
+    languages: &'a [&'a str],
+    min_score: f32,
+}
 
 /// Dossiers strictement exclus de l'indexation du vault Obsidian (D004).
 const EXCLUDED_VAULT_DIRS: &[&str] = &[
@@ -1085,6 +1105,17 @@ impl MemoryEngine {
         query: &str,
         limit: usize,
     ) -> Vec<VaultHit> {
+        self.search_vault_hits_min_score(pack, query, limit, 0.0)
+            .await
+    }
+
+    async fn search_vault_hits_min_score(
+        &self,
+        pack: &LoadedPack,
+        query: &str,
+        limit: usize,
+        min_score: f32,
+    ) -> Vec<VaultHit> {
         if !pack.inference.docs_embeddings.is_enabled() {
             return Vec::new();
         }
@@ -1103,6 +1134,7 @@ impl MemoryEngine {
             return Vec::new();
         };
         hits.into_iter()
+            .filter(|hit| hit.score >= min_score)
             .map(|hit| VaultHit {
                 vault_id: hit
                     .payload
@@ -1139,6 +1171,18 @@ impl MemoryEngine {
         query: &str,
         limit: usize,
     ) -> Vec<CodeSymbol> {
+        let filter = CodeVectorFilter::default();
+        self.search_code_hits_filtered(pack, query, limit, &filter)
+            .await
+    }
+
+    async fn search_code_hits_filtered(
+        &self,
+        pack: &LoadedPack,
+        query: &str,
+        limit: usize,
+        filter_opts: &CodeVectorFilter<'_>,
+    ) -> Vec<CodeSymbol> {
         if !pack.inference.code_embeddings.is_enabled() {
             return Vec::new();
         }
@@ -1153,13 +1197,33 @@ impl MemoryEngine {
             return Vec::new();
         };
         let alias = qdrant_collection_alias(&pack.project_id, "code");
-        let Ok(hits) = self.qdrant.search(&alias, first, limit, None).await else {
+        let mut must = vec![json!({
+            "key": "project_id",
+            "match": { "value": pack.project_id }
+        })];
+        if !filter_opts.repo_ids.is_empty() {
+            must.push(json!({
+                "key": "repo_id",
+                "match": { "any": filter_opts.repo_ids }
+            }));
+        }
+        if !filter_opts.languages.is_empty() {
+            must.push(json!({
+                "key": "language",
+                "match": { "any": filter_opts.languages }
+            }));
+        }
+        let filter = Some(json!({ "must": must }));
+        let Ok(hits) = self.qdrant.search(&alias, first, limit, filter).await else {
             return Vec::new();
         };
 
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for hit in hits {
+            if hit.score < filter_opts.min_score {
+                continue;
+            }
             let Some(qname) = hit
                 .payload
                 .get("qualified_name")
@@ -1167,8 +1231,28 @@ impl MemoryEngine {
             else {
                 continue;
             };
-            if let Ok(found) = self.codegraph.get_symbol(&pack.project_id, qname, None, 1) {
+            let hit_repo = hit
+                .payload
+                .get("repo_id")
+                .and_then(serde_json::Value::as_str);
+            if let Ok(found) = self
+                .codegraph
+                .get_symbol(&pack.project_id, qname, hit_repo, 1)
+            {
                 for sym in found {
+                    if !filter_opts.repo_ids.is_empty()
+                        && !filter_opts.repo_ids.iter().any(|r| r == &sym.repo_id)
+                    {
+                        continue;
+                    }
+                    if !filter_opts.languages.is_empty()
+                        && !filter_opts
+                            .languages
+                            .iter()
+                            .any(|l| sym.language.eq_ignore_ascii_case(l))
+                    {
+                        continue;
+                    }
                     if seen.insert(sym.id) {
                         out.push(sym);
                     }
@@ -1199,22 +1283,107 @@ impl MemoryEngine {
         related_tests
     }
 
-    /// Enrichit le paquet JSON *Just-In-Time* en hybride (Qdrant + SQLite) avec repli gracieux.
+    /// Enrichit le paquet JSON *Just-In-Time* en hybride (Qdrant + SQLite) avec filtrage par
+    /// profil et domaines (D021, A2=a) et repli gracieux.
     pub async fn enrich_task_context(&self, packet: &mut TaskContextPacket) {
+        self.enrich_task_context_with(packet, ContextEnrichOptions::default())
+            .await;
+    }
+
+    /// Variante de [`Self::enrich_task_context`] avec options explicites `include_code` / `include_vault`.
+    pub async fn enrich_task_context_with(
+        &self,
+        packet: &mut TaskContextPacket,
+        opts: ContextEnrichOptions,
+    ) {
+        let Ok(pack) = self.require_pack(&packet.project_id) else {
+            return;
+        };
+        let known_repos: Vec<String> = pack
+            .repos
+            .repositories
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        let non_code = is_non_code_task(
+            packet.task.profile.as_str(),
+            &packet.task.domains,
+            &known_repos,
+        );
+        let want_vault = opts.include_vault.unwrap_or(true);
+        let want_code = opts.include_code.unwrap_or(!non_code);
+
+        if !want_vault && !want_code {
+            return;
+        }
+
         let mut query = packet.task.title.clone();
         if let Some(next) = &packet.task.next_action {
             query.push(' ');
             query.push_str(next);
         }
-        if let Ok(hybrid) = self.hybrid_search(&packet.project_id, &query, 6).await {
-            if !hybrid.vault_hits.is_empty() || !hybrid.symbols.is_empty() {
-                if let Ok(val) = serde_json::to_value(hybrid) {
-                    packet.context_bundle = Some(val);
-                    return;
+
+        let vault_hits = if want_vault {
+            self.search_vault_hits_min_score(&pack, &query, 6, MIN_CONTEXT_VECTOR_SCORE)
+                .await
+        } else {
+            Vec::new()
+        };
+
+        let mut code_symbols = Vec::new();
+        let mut related_tests = Vec::new();
+        if want_code {
+            let (target_repos, target_langs) =
+                domain_code_filters(&packet.task.domains, &known_repos);
+            let mut code_query = query.clone();
+            for domain in &packet.task.domains {
+                if !is_non_code_domain(domain) {
+                    code_query.push(' ');
+                    code_query.push_str(domain);
                 }
             }
+            let vec_filter = CodeVectorFilter {
+                repo_ids: &target_repos,
+                languages: &target_langs,
+                min_score: MIN_CONTEXT_VECTOR_SCORE,
+            };
+            code_symbols = self
+                .search_code_hits_filtered(&pack, &code_query, 6, &vec_filter)
+                .await;
+            if code_symbols.is_empty() {
+                if let Ok(Some(slice)) = self.codegraph.build_context_slice_filtered(
+                    &packet.project_id,
+                    &code_query,
+                    6,
+                    &target_repos,
+                    &target_langs,
+                ) {
+                    code_symbols = slice.symbols;
+                    related_tests = slice.related_tests;
+                }
+            } else {
+                related_tests = self.collect_related_tests(&packet.project_id, &code_symbols);
+            }
         }
-        self.codegraph.enrich_task_context(packet);
+
+        if !vault_hits.is_empty() || !code_symbols.is_empty() {
+            let source = if !want_code {
+                "vault_only"
+            } else if !vault_hits.is_empty() || pack.inference.code_embeddings.is_enabled() {
+                "hybrid_qdrant_sqlite"
+            } else {
+                "codegraph_sqlite"
+            };
+            let result = HybridSearchResult {
+                source,
+                vault_hits,
+                symbols: code_symbols,
+                related_tests,
+            };
+            if let Ok(val) = serde_json::to_value(result) {
+                packet.context_bundle = Some(val);
+            }
+        }
     }
 
     /// Récupère ou calcule (avec cache SQLite/mémoire) la carte vectorielle 2D/3D (PCA / UMAP).

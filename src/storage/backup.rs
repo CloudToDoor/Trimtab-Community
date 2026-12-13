@@ -70,6 +70,10 @@ pub struct TaskRow {
     pub created_at: String,
     pub updated_at: String,
     pub closed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -412,7 +416,8 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT id, project_id, title, description, profile, state, previous_state,
                         parent_task_id, owner_session, version, domains_json, git_branch,
-                        base_commit, next_action, created_at, updated_at, closed_at
+                        base_commit, next_action, created_at, updated_at, closed_at,
+                        close_reason, duplicate_of
                  FROM tasks ORDER BY project_id, id",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -434,6 +439,8 @@ impl Database {
                     created_at: r.get(14)?,
                     updated_at: r.get(15)?,
                     closed_at: r.get(16)?,
+                    close_reason: r.get(17)?,
+                    duplicate_of: r.get(18)?,
                 })
             })?;
             collect_rows(rows)?
@@ -729,8 +736,9 @@ impl Database {
                     "INSERT OR REPLACE INTO tasks
                         (id, project_id, title, description, profile, state, previous_state,
                          parent_task_id, owner_session, version, domains_json, git_branch,
-                         base_commit, next_action, created_at, updated_at, closed_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                         base_commit, next_action, created_at, updated_at, closed_at,
+                         close_reason, duplicate_of)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                     params![
                         t.id,
                         t.project_id,
@@ -749,6 +757,8 @@ impl Database {
                         t.created_at,
                         t.updated_at,
                         t.closed_at,
+                        t.close_reason,
+                        t.duplicate_of,
                     ],
                 )?;
             }

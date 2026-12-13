@@ -21,9 +21,9 @@ pub use bridges::{
     RepoBridgeSummary, SemanticDriftReport, SemanticTwin, UndocumentedIsland,
 };
 pub use memory::{
-    CodeSyncReport, EmbedOptions, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
-    SemanticCodeSearchResult, VaultIndexReport, VaultListResult, VaultNoteContent, VaultNoteEntry,
-    VaultSingleIndexSummary, VaultSummary,
+    CodeSyncReport, ContextEnrichOptions, EmbedOptions, HybridSearchResult, MemoryEngine,
+    MemoryError, SemanticCodeHit, SemanticCodeSearchResult, VaultIndexReport, VaultListResult,
+    VaultNoteContent, VaultNoteEntry, VaultSingleIndexSummary, VaultSummary,
 };
 pub use network::{
     parse_csv_filter, GraphNetworkFilter, GraphNetworkResponse, NetworkEdge, NetworkNode,
@@ -279,6 +279,8 @@ pub struct ReindexReport {
     pub files_removed: usize,
     pub symbols_indexed: usize,
     pub edges_indexed: usize,
+    #[serde(default)]
+    pub skipped_unchanged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_sync: Option<CodeSyncReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

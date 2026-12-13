@@ -25,7 +25,9 @@ pub fn validate_transition(
         ) => Some(Some(from)),
 
         // Reprise propre depuis Suspendue ou EnAttenteUtilisateur vers l'état mémorisé
-        (TaskState::Suspendue | TaskState::EnAttenteUtilisateur, target) => {
+        (TaskState::Suspendue | TaskState::EnAttenteUtilisateur, target)
+            if target != TaskState::Annulee =>
+        {
             if previous_state == Some(target) {
                 Some(None)
             } else {
@@ -33,7 +35,18 @@ pub fn validate_transition(
             }
         }
 
-        // Clos est terminal ; tout autre saut direct est refusé
+        // Annulation / doublon autorisée depuis tout état non terminal (D021, A5=a)
+        (
+            TaskState::Triage
+            | TaskState::Plan
+            | TaskState::Execution
+            | TaskState::Verification
+            | TaskState::Suspendue
+            | TaskState::EnAttenteUtilisateur,
+            TaskState::Annulee,
+        ) => Some(None),
+
+        // Clos et Annulee sont terminaux ; tout autre saut direct est refusé
         _ => None,
     }
 }

@@ -1,7 +1,10 @@
 use rusqlite::{params, TransactionBehavior};
 use serde_json::json;
 
-use crate::domain::engine::{check_owner, check_version, require_task_tx, ProtocolEngine};
+use crate::domain::engine::{
+    check_owner, check_version, normalize_session_opt, require_task_tx, validate_profile_for_pack,
+    ProtocolEngine,
+};
 use crate::domain::{
     ActorContext, AmendTaskCmd, CaptureInboxCmd, DomainError, InboxItem, InboxStatus, JitRule,
     JitTaskSummary, PromoteInboxCmd, PushUrgentCmd, Task, TaskContextPacket, TaskState,
@@ -24,9 +27,9 @@ impl ProtocolEngine {
             check_version(&task, cmd.expected_version)?;
             check_owner(&task, actor)?;
 
-            if task.state == TaskState::Clos {
+            if task.state.is_terminal() {
                 return Err(DomainError::InvalidInput(
-                    "impossible d'amender une tâche déjà close".to_string(),
+                    "impossible d'amender une tâche déjà close ou annulée".to_string(),
                 ));
             }
 
@@ -123,8 +126,10 @@ impl ProtocolEngine {
             ));
         }
         let pack = self.require_pack(&cmd.project_id)?;
+        validate_profile_for_pack(&pack, &cmd.urgent_profile)?;
         let domains_json = serde_json::to_string(&cmd.urgent_domains)
             .map_err(|e| DomainError::InvalidInput(e.to_string()))?;
+        let owner_session = normalize_session_opt(actor.session_id.as_deref());
 
         self.db.with_conn(|conn| {
             let tx = conn
@@ -175,7 +180,7 @@ impl ProtocolEngine {
                     cmd.urgent_description,
                     cmd.urgent_profile.as_str(),
                     cmd.parent_task_id,
-                    actor.session_id,
+                    owner_session,
                     domains_json,
                 ],
             )
@@ -341,6 +346,7 @@ impl ProtocolEngine {
         cmd: PromoteInboxCmd,
     ) -> Result<(InboxItem, Task), DomainError> {
         let pack = self.require_pack(&cmd.project_id)?;
+        validate_profile_for_pack(&pack, &cmd.profile)?;
         let domains_json = serde_json::to_string(&cmd.domains)
             .map_err(|e| DomainError::InvalidInput(e.to_string()))?;
 
@@ -484,6 +490,7 @@ impl ProtocolEngine {
             .into_iter()
             .filter(|w| w.blocking)
             .collect();
+        let recent_wait_outcomes = self.list_recent_wait_outcomes(project_id, task_id, 5)?;
 
         let next_state = next_nominal_state(task.state, task.previous_state);
         let gates_next = match next_state {
@@ -517,8 +524,11 @@ impl ProtocolEngine {
                 base_commit: task.base_commit,
                 next_action: task.next_action,
                 parent_task_id: task.parent_task_id,
+                close_reason: task.close_reason,
+                duplicate_of: task.duplicate_of,
             },
             blocking_waits,
+            recent_wait_outcomes,
             gates_next,
             rules,
             context_bundle: None,
@@ -534,6 +544,6 @@ fn next_nominal_state(state: TaskState, previous: Option<TaskState>) -> Option<T
         TaskState::Execution => Some(TaskState::Verification),
         TaskState::Verification => Some(TaskState::Clos),
         TaskState::Suspendue | TaskState::EnAttenteUtilisateur => previous,
-        TaskState::Clos => None,
+        TaskState::Clos | TaskState::Annulee => None,
     }
 }

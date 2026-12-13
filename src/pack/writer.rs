@@ -23,8 +23,14 @@ const PRESET_RULES_DEFAULT: &str = include_str!("../../packs/default/rules.yaml"
 const PRESET_PROTO_AGILE: &str = r#"version: 1
 protocol:
   id: agile-v1
-  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  states: [triage, plan, execution, verification, clos, annulee, suspendue, en_attente_utilisateur]
   profiles:
+    doc:
+      required_gates:
+        verification->clos: [relecture_doc]
+    pilotage:
+      required_gates:
+        verification->clos: [relecture_doc]
     leger:
       required_gates:
         verification->clos: [tests_unitaires]
@@ -38,6 +44,9 @@ protocol:
         execution->verification: [tests_unitaires, lint_zero_warning]
         verification->clos: [validation_humaine_cloture]
 gates:
+  - id: relecture_doc
+    kind: manual
+    description: "Relecture de cohérence documentaire ou de pilotage."
   - id: plan_valide
     kind: manual
     description: "Plan court enregistré avant exécution."
@@ -57,8 +66,14 @@ gates:
 const PRESET_PROTO_STRICT: &str = r#"version: 1
 protocol:
   id: strict-v1
-  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  states: [triage, plan, execution, verification, clos, annulee, suspendue, en_attente_utilisateur]
   profiles:
+    doc:
+      required_gates:
+        verification->clos: [relecture_doc]
+    pilotage:
+      required_gates:
+        verification->clos: [relecture_doc, validation_humaine_cloture]
     leger:
       required_gates:
         plan->execution: [plan_valide]
@@ -74,6 +89,9 @@ protocol:
         execution->verification: [tests_unitaires, lint_zero_warning]
         verification->clos: [ci_locale_verte, validation_humaine_cloture]
 gates:
+  - id: relecture_doc
+    kind: manual
+    description: "Relecture de cohérence documentaire ou de pilotage."
   - id: plan_valide
     kind: manual
     description: "Plan court et impacts enregistrés avant modification."
@@ -138,6 +156,7 @@ fn default_states() -> Vec<String> {
         "execution".to_string(),
         "verification".to_string(),
         "clos".to_string(),
+        "annulee".to_string(),
         "suspendue".to_string(),
         "en_attente_utilisateur".to_string(),
     ]

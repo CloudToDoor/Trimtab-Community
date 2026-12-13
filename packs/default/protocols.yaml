@@ -7,9 +7,18 @@ protocol:
     - execution
     - verification
     - clos
+    - annulee
     - suspendue
     - en_attente_utilisateur
   profiles:
+    doc:
+      required_gates:
+        verification->clos:
+          - relecture_doc
+    pilotage:
+      required_gates:
+        verification->clos:
+          - decision_documentee
     leger:
       required_gates:
         verification->clos:
@@ -36,6 +45,12 @@ protocol:
           - validation_humaine_cloture
 
 gates:
+  - id: relecture_doc
+    kind: manual
+    description: "Relecture de cohérence et vérification factuelle de la documentation (sans exigence de tests code)."
+  - id: decision_documentee
+    kind: manual
+    description: "Décision, compte-rendu ou arbitrage consigné dans la base de connaissance / suivi."
   - id: plan_valide
     kind: manual
     description: "Plan court enregistré avant modification de code."

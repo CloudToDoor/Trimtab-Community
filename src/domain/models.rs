@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    EvidenceKind, EvidenceSource, EvidenceStatus, InboxStatus, RigourProfile, TaskState, WaitKind,
-    WaitStatus,
+    CloseReason, EvidenceKind, EvidenceSource, EvidenceStatus, InboxStatus, RigourProfile,
+    TaskState, WaitKind, WaitStatus,
 };
 use crate::pack::RuleLevel;
 use crate::security::ActorRole;
@@ -66,6 +66,60 @@ pub struct Task {
     pub created_at: String,
     pub updated_at: String,
     pub closed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<CloseReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+}
+
+/// Vue compacte d'une tâche pour `list_tasks` par défaut (sobriété tokens MCP/HTTP, D021).
+/// Omet `description` (potentiellement volumineuse) et joint le nombre d'attentes ouvertes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub profile: RigourProfile,
+    pub state: TaskState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_state: Option<TaskState>,
+    pub owner_session: Option<String>,
+    pub version: i64,
+    pub domains: Vec<String>,
+    pub next_action: Option<String>,
+    pub updated_at: String,
+    pub open_waits_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<CloseReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+}
+
+/// Niveau de détail demandé sur `list_tasks` (`summary` par défaut, `full` à la demande).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskDetailLevel {
+    #[default]
+    Summary,
+    Full,
+}
+
+impl TaskDetailLevel {
+    pub fn from_options(detail: Option<&str>, include_description: bool) -> Self {
+        if include_description {
+            return Self::Full;
+        }
+        match detail.map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("full") => Self::Full,
+            _ => Self::Summary,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Full => "full",
+        }
+    }
 }
 
 /// Preuve enregistrée pour une porte de protocole.
@@ -156,6 +210,9 @@ pub struct ClaimTaskCmd {
     pub task_id: String,
     pub expected_version: i64,
     pub session_id: String,
+    /// Reprise explicite d'une tâche détenue par une autre session morte (D021, A3=a).
+    pub takeover: bool,
+    pub takeover_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +220,16 @@ pub struct ReleaseTaskCmd {
     pub project_id: String,
     pub task_id: String,
     pub expected_version: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CancelTaskCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub expected_version: i64,
+    pub close_reason: CloseReason,
+    pub reason: String,
+    pub duplicate_of: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +260,13 @@ pub struct ResolveWaitCmd {
     pub wait_id: String,
     pub resolution_note: String,
     pub satisfies_gate_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RejectWaitCmd {
+    pub project_id: String,
+    pub wait_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +350,10 @@ pub struct JitTaskSummary {
     pub base_commit: Option<String>,
     pub next_action: Option<String>,
     pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<CloseReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
 }
 
 /// Règle atomique compacte servie *Just-In-Time* (dense en tokens).
@@ -293,6 +371,8 @@ pub struct TaskContextPacket {
     pub project_id: String,
     pub task: JitTaskSummary,
     pub blocking_waits: Vec<UserWait>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_wait_outcomes: Vec<UserWait>,
     pub gates_next: Option<TransitionReadiness>,
     pub rules: Vec<JitRule>,
     pub context_bundle: Option<serde_json::Value>,

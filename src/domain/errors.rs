@@ -46,10 +46,14 @@ pub enum DomainError {
         actual_version: i64,
     },
 
-    #[error("tâche '{task_id}' détenue par une autre session ('{current_owner}')")]
+    #[error(
+        "tâche '{task_id}' détenue par une autre session ('{current_owner}', reçu : {})",
+        caller_session.as_deref().unwrap_or("<aucune>")
+    )]
     TaskOwnedByAnotherSession {
         task_id: String,
         current_owner: String,
+        caller_session: Option<String>,
     },
 
     #[error("action '{action}' interdite pour le rôle {role:?} (D010)")]

@@ -380,6 +380,8 @@ fn multi_agent_optimistic_lock_and_owner_session_prevent_conflicts() {
                 task_id: task.id.clone(),
                 expected_version: 1,
                 session_id: "sess-a".to_string(),
+                takeover: false,
+                takeover_reason: None,
             },
         )
         .expect("claim a");
@@ -394,6 +396,8 @@ fn multi_agent_optimistic_lock_and_owner_session_prevent_conflicts() {
             task_id: task.id.clone(),
             expected_version: 1,
             session_id: "sess-b".to_string(),
+            takeover: false,
+            takeover_reason: None,
         },
     );
     assert!(matches!(
@@ -442,6 +446,8 @@ fn multi_agent_optimistic_lock_and_owner_session_prevent_conflicts() {
                 task_id: task.id,
                 expected_version: released.version,
                 session_id: "sess-b".to_string(),
+                takeover: false,
+                takeover_reason: None,
             },
         )
         .expect("claim b");
@@ -552,6 +558,8 @@ fn project_audit_journal_returns_the_most_recent_events_first() {
                 task_id: ids[0].clone(),
                 expected_version: 1,
                 session_id: "sess-a".to_string(),
+                takeover: false,
+                takeover_reason: None,
             },
         )
         .expect("claim");
