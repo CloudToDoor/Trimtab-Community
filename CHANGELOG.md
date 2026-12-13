@@ -2,7 +2,7 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
-## [Non publié]
+## [1.10.0] — 2026-12-13
 
 ### Ajouté
 - **Trois déploiements from scratch, durcis par défaut et essayés de bout en bout** ([`deploy/`](deploy/README.md)) :
