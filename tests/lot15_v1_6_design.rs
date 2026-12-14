@@ -1023,3 +1023,115 @@ async fn design_mcp_http_facade_exposes_9_curated_tools_openapi_and_ui_block() {
     .expect("utf8");
     assert!(html.contains("dashDesignPanel"));
 }
+
+#[tokio::test]
+async fn design_screenshot_without_node_id_resolves_first_top_level_node_and_rejects_empty_op() {
+    let mock_addr = spawn_mock_openpencil_server().await.expect("mock server");
+    let tmp = tempdir().expect("tempdir");
+    let packs_root = tmp.path().join("packs");
+
+    let port_file = tmp.path().join(".op-mcp-port");
+    std::fs::write(
+        &port_file,
+        json!({
+            "port": mock_addr.port(),
+            "token": MOCK_TOKEN,
+            "pid": 4243,
+            "timestamp": 1_700_000_000_000_u64
+        })
+        .to_string(),
+    )
+    .expect("port file");
+
+    let design_yaml = format!(
+        "version: 1\nenabled: true\nprovider: openpencil\nworkspace_roots:\n  - design\nmcp_url: auto\nport_file: \"{}\"\nread_only: true\ntimeout_ms: 5000\n",
+        port_file.display().to_string().replace('\\', "/")
+    );
+    let pack_dir = write_pack(&packs_root, "shot_auto", Some(&design_yaml)).expect("pack");
+    let design_root = pack_dir.join("design");
+    std::fs::create_dir_all(design_root.join("ui")).expect("mkdir ui");
+
+    // Fichier .op dont le nœud de premier niveau ne s'appelle PAS "root" mais "card" (trimtab-I-0006)
+    std::fs::write(
+        design_root.join("ui/card.op"),
+        r#"{
+          "version": "1.0.0",
+          "children": [
+            { "id": "card", "type": "frame", "name": "Carte", "children": [] },
+            { "id": "footer", "type": "frame", "name": "Pied", "children": [] }
+          ]
+        }"#,
+    )
+    .expect("write card.op");
+
+    // Fichier .op sans aucun nœud de premier niveau
+    std::fs::write(
+        design_root.join("ui/empty.op"),
+        r#"{ "version": "1.0.0", "children": [] }"#,
+    )
+    .expect("write empty.op");
+
+    let state = build_app_state(
+        &packs_root,
+        &tmp.path().join("trimtab.db"),
+        &tmp.path().join("work"),
+    )
+    .expect("state");
+    let app = router(state);
+
+    // 1. API HTTP sans node_id -> vise automatiquement "card"
+    let (st, shot_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects/shot_auto/design/screenshot",
+        Some(json!({ "file_path": "ui/card.op" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "body={shot_body}");
+    assert_eq!(shot_body["node_id"], "card");
+    assert!(shot_body["size_bytes"].as_u64().unwrap_or(0) > 0);
+
+    // 2. MCP tools/call sans node_id -> vise aussi "card"
+    let (st, mcp_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "design_screenshot",
+                "arguments": {
+                    "project_id": "shot_auto",
+                    "file_path": "ui/card.op"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mcp_resp["result"]["isError"], false, "mcp={mcp_resp}");
+    let payload: Value = serde_json::from_str(
+        mcp_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("json");
+    assert_eq!(payload["node_id"], "card");
+
+    // 3. Fichier .op vide sans node_id -> erreur 400 claire (pas d'erreur base64 obscure)
+    let (st, err_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects/shot_auto/design/screenshot",
+        Some(json!({ "file_path": "ui/empty.op" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "err={err_body}");
+    let msg = err_body["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("premier niveau") && msg.contains("node_id"),
+        "message inattendu : {msg}"
+    );
+}

@@ -8,6 +8,25 @@ import { plural } from "/assets/math-viz.js";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+function readableActor(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "Inconnu";
+  if (s === "local-admin") return "Administrateur local";
+  if (s === "agent-local") return "Agent local";
+  if (s === "system") return "Système";
+  if (s === "oidc-user" || s === "oidc") return "Utilisateur connecté";
+  if (/^\d{8,}@/.test(s)) {
+    const local = s.split("@")[0];
+    return `Compte (…${local.slice(-4)})`;
+  }
+  if (/^\d{8,}$/.test(s)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)
+    || /^[a-z0-9_-]+\|[a-z0-9._-]{6,}$/i.test(s)) {
+    return `Compte (…${s.slice(-4)})`;
+  }
+  return s;
+}
+
 const ICON = {
   lock: '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   shield: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
@@ -182,7 +201,7 @@ function onboardingSteps(ov, replay) {
 
   let closing;
   if (replay) {
-    closing = `<div class="onb-card"><p>${ICON.check} Conditions ${esc(onb.accepted_version)} acceptées le ${esc(fmtDate(onb.accepted_at))} par <strong>${esc(onb.accepted_by)}</strong>.</p></div>`;
+    closing = `<div class="onb-card"><p>${ICON.check} Conditions ${esc(onb.accepted_version)} acceptées le ${esc(fmtDate(onb.accepted_at))} par <strong title="${esc(onb.accepted_by)}">${esc(readableActor(onb.accepted_by))}</strong>.</p></div>`;
   } else if (!isHuman) {
     closing = `<div class="onb-card"><p>Seul un compte <strong>humain</strong> peut accepter ces conditions : un agent ne peut pas le faire à votre place. Passez en mode Humain (menu profil) ou connectez-vous avec un compte humain.</p></div>`;
   } else if (personal) {
@@ -559,7 +578,7 @@ function reportDialogHtml(d) {
     d.component ? `<span class="badge mono">${esc(d.component)}</span>` : "",
     `<span class="badge">Trimtab ${esc(d.trimtab_version)}</span>`
   ].join("");
-  const origin = `<div class="xp-note">Déposé par <strong>${esc(d.created_by)}</strong> le ${esc(fmtDate(d.created_at))} • ${esc(d.id)}</div>`;
+  const origin = `<div class="xp-note">Déposé par <strong title="${esc(d.created_by)}">${esc(readableActor(d.created_by))}</strong> le ${esc(fmtDate(d.created_at))} • ${esc(d.id)}</div>`;
   if (d.restricted) {
     return `
       <div class="lic-meta">${badges}</div>${origin}
@@ -568,7 +587,7 @@ function reportDialogHtml(d) {
   const duplicate = d.duplicate_of
     ? `<div class="xp-note">Doublon de <button type="button" class="xs" data-report="${esc(d.duplicate_of)}">${esc(d.duplicate_of)}</button> : aucun nouveau rapport n'est publié.</div>` : "";
   const publication = published
-    ? `<div class="notice" role="note"><div class="notice-text"><strong>Publié</strong>${d.published_by ? ` par ${esc(d.published_by)}` : ""}${d.published_at ? ` le ${esc(fmtDate(d.published_at))}` : ""}.</div>
+    ? `<div class="notice" role="note"><div class="notice-text"><strong>Publié</strong>${d.published_by ? ` par <span title="${esc(d.published_by)}">${esc(readableActor(d.published_by))}</span>` : ""}${d.published_at ? ` le ${esc(fmtDate(d.published_at))}` : ""}.</div>
          <a class="btn-link" href="${esc(published)}" target="_blank" rel="noopener noreferrer">Voir sur GitHub</a></div>` : "";
   const body = d.body_markdown
     ? `<section class="report-section">

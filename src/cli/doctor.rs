@@ -108,7 +108,7 @@ pub async fn run_doctor(config: &AppConfig, args: &DoctorArgs) -> DoctorReport {
             let mut missing_vaults = Vec::new();
             for p in reg.projects.values() {
                 for v in &p.vaults {
-                    if !v.path.is_dir() {
+                    if !v.is_git() && !v.path.is_dir() {
                         missing_vaults.push(format!(
                             "{}/{}:{}",
                             p.project_id,
@@ -597,6 +597,16 @@ fn check_secrets(packs: Option<&PackRegistry>) -> DoctorCheck {
         {
             if pack.design.enabled {
                 vars.insert(v.to_string());
+            }
+        }
+        for v in &pack.vaults {
+            if let Some(env_name) = v
+                .token_env
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                vars.insert(env_name.to_string());
             }
         }
         for repo in &pack.repos.repositories {

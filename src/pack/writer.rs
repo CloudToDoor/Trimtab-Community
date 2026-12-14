@@ -13,9 +13,8 @@ use crate::pack::repos::RepoDef;
 use crate::pack::resources::{ResourceCategory, ResourceDef, ResourcesSpec};
 use crate::pack::rules::RuleDef;
 use crate::pack::{
-    is_allowed_pack_file, resolve_safe_vault_dir, DesignSpec, ExecSpec, InferenceSpec, LoadedPack,
-    PackError, PackManifest, PackSource, ProtocolSpec, ReposSpec, RulesSpec, VaultDef,
-    OVERLAY_MARKER_FILE,
+    is_allowed_pack_file, DesignSpec, ExecSpec, InferenceSpec, LoadedPack, PackError, PackManifest,
+    PackSource, ProtocolSpec, ReposSpec, RulesSpec, VaultDef, OVERLAY_MARKER_FILE,
 };
 
 const PRESET_PROTO_STANDARD: &str = include_str!("../../packs/default/protocols.yaml");
@@ -317,25 +316,39 @@ pub fn detect_inline_yaml_secret(content: &str) -> Option<&'static str> {
 }
 
 fn has_embedded_url_credentials(line: &str) -> bool {
-    let Some(scheme_pos) = line.find("://") else {
-        return false;
-    };
-    let after = line.get(scheme_pos.saturating_add(3)..).unwrap_or("");
-    let authority = after
-        .split(['/', ' ', '"', '\'', '\t'])
-        .next()
-        .unwrap_or("");
-    let Some((userinfo, host)) = authority.split_once('@') else {
-        return false;
-    };
-    if host.is_empty() {
-        return false;
+    let mut rest = line;
+    while let Some(scheme_pos) = rest.find("://") {
+        let before = rest.get(..scheme_pos).unwrap_or("");
+        let scheme = before
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let after = rest.get(scheme_pos.saturating_add(3)..).unwrap_or("");
+        let authority = after
+            .split(['/', '?', '#', ' ', '"', '\'', '\t'])
+            .next()
+            .unwrap_or("");
+        if let Some((userinfo, host)) = authority.split_once('@') {
+            if !host.is_empty() {
+                let clean_user = userinfo.trim();
+                if matches!(scheme.as_str(), "http" | "https")
+                    && !clean_user.is_empty()
+                    && !clean_user.starts_with("${")
+                {
+                    return true;
+                }
+                if let Some((_, pass)) = userinfo.split_once(':') {
+                    let clean_pass = pass.trim();
+                    if !clean_pass.is_empty() && !clean_pass.starts_with("${") {
+                        return true;
+                    }
+                }
+            }
+        }
+        rest = after;
     }
-    let Some((_, pass)) = userinfo.split_once(':') else {
-        return false;
-    };
-    let clean = pass.trim();
-    !clean.is_empty() && !clean.starts_with("${")
+    false
 }
 
 /// Analyse, valide (liste blanche + zéro-secret D010 + parseurs canoniques) et prépare le diff
@@ -386,6 +399,17 @@ pub fn parse_and_validate_yaml_import(
                             "pack.yaml : version {} non supportée (attendu : 1)",
                             manifest.version
                         ));
+                    }
+                    let mut seen_ids = std::collections::BTreeSet::new();
+                    for v in &manifest.vaults {
+                        let resolved = super::resolve_vault_def(target_pack_dir, v)
+                            .map_err(|e| format!("pack.yaml : {e}"))?;
+                        if !seen_ids.insert(resolved.id.clone()) {
+                            return Err(format!(
+                                "pack.yaml : identifiant de vault dupliqué '{}'",
+                                resolved.id
+                            ));
+                        }
                     }
                     if let Ok(v) = serde_json::to_value(&manifest) {
                         parsed_map.insert("manifest".to_string(), v);
@@ -586,33 +610,24 @@ pub fn validate_and_render_draft(
         errors.push("le nom du projet ne peut pas être vide".to_string());
     }
 
-    // 1. Validation des vaults (anti-path-traversal sous TRIMTAB_VAULT_ROOT ou relatif)
+    // 1. Validation des vaults (locaux confinés anti-path-traversal OU Git natifs D010/D012)
     let mut seen_vault_ids = std::collections::BTreeSet::new();
     for v in &draft.vaults {
-        let vid = v.id.trim();
-        if vid.is_empty()
-            || !vid
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            errors.push(format!("identifiant de vault invalide : '{}'", v.id));
-            continue;
-        }
-        if !seen_vault_ids.insert(vid.to_string()) {
-            errors.push(format!("identifiant de vault dupliqué : '{vid}'"));
-            continue;
-        }
-        match resolve_safe_vault_dir(target_pack_dir, &v.path) {
+        match super::resolve_vault_def(target_pack_dir, v) {
             Ok(resolved) => {
-                if !resolved.is_dir() {
+                if !seen_vault_ids.insert(resolved.id.clone()) {
+                    errors.push(format!("identifiant de vault dupliqué : '{}'", resolved.id));
+                    continue;
+                }
+                if !resolved.is_git() && !resolved.path.is_dir() {
                     warnings.push(format!(
-                        "vault '{}' : le dossier '{}' n'existe pas encore dans le conteneur (pensez à monter TRIMTAB_VAULT_DIR)",
-                        vid,
-                        resolved.display()
+                        "vault '{}' : le dossier '{}' n'existe pas encore dans le conteneur (pensez à monter TRIMTAB_VAULT_DIR ou à utiliser un vault Git natif via git_url)",
+                        resolved.id,
+                        resolved.path.display()
                     ));
                 }
             }
-            Err(err) => errors.push(format!("vault '{vid}' : {err}")),
+            Err(err) => errors.push(format!("vault '{}' : {err}", v.id.trim())),
         }
     }
 
@@ -775,6 +790,13 @@ pub fn validate_and_render_draft(
             // Pour `pack.yaml`, on conserve le `project_id` et `files` générés si l'utilisateur
             // n'a importé que des fichiers secondaires ; si `pack.yaml` brut est fourni, il prime.
             files.insert(fname, content);
+        }
+    }
+
+    // 9. Contrôle zéro-secret D010 sur l'ensemble des fichiers YAML rendus (y compris saisies wizard).
+    for (fname, content) in &files {
+        if let Some(reason) = detect_inline_yaml_secret(content) {
+            errors.push(format!("{fname} : {reason}"));
         }
     }
 

@@ -470,8 +470,45 @@ impl DesignEngine {
             None => None,
         };
 
+        let local_top_level_ids = resolved_file
+            .as_deref()
+            .and_then(extract_top_level_node_ids_from_op_file);
+
         let node_id = if cmd.node_id.trim().is_empty() {
-            "root".to_string()
+            if let Some(ref ids) = local_top_level_ids {
+                if let Some(first_id) = ids.first() {
+                    first_id.clone()
+                } else {
+                    return Err(DesignError::InvalidInput(
+                        "aucun nœud de premier niveau trouvé dans le fichier .op pour design_screenshot (précisez un node_id valide)".to_string(),
+                    ));
+                }
+            } else {
+                // Mode live sans file_path : tenter une inspection légère (depth=1) pour viser
+                // le premier nœud de premier niveau de la page active (trimtab-I-0006).
+                let inspected = self
+                    .adapter
+                    .inspect(
+                        &pack.design,
+                        &InspectRequest {
+                            file_path: resolved_file.clone(),
+                            page_id: None,
+                            node_ids: Vec::new(),
+                            depth: Some(1),
+                            include_variables: false,
+                        },
+                    )
+                    .await
+                    .ok();
+                inspected
+                    .as_ref()
+                    .and_then(|out| {
+                        extract_top_level_node_ids_from_value(&out.data)
+                            .into_iter()
+                            .next()
+                    })
+                    .unwrap_or_else(|| "root".to_string())
+            }
         } else {
             cmd.node_id.trim().to_string()
         };
@@ -483,7 +520,21 @@ impl DesignEngine {
             scale: cmd.scale,
         };
 
-        let rendered = self.adapter.screenshot(&pack.design, &req).await?;
+        let rendered = match self.adapter.screenshot(&pack.design, &req).await {
+            Ok(r) => r,
+            Err(DesignError::Protocol(msg)) => {
+                if let Some(ids) = local_top_level_ids.filter(|v| !v.is_empty()) {
+                    if !ids.iter().any(|id| id == &node_id) {
+                        return Err(DesignError::InvalidInput(format!(
+                            "nœud '{node_id}' introuvable ou impossible à capturer ({msg}). Identifiants de premier niveau disponibles : {}",
+                            ids.join(", ")
+                        )));
+                    }
+                }
+                return Err(DesignError::Protocol(msg));
+            }
+            Err(err) => return Err(err),
+        };
         let decoded_bytes = base64::engine::general_purpose::STANDARD
             .decode(&rendered.image_base64)
             .map_err(|e| DesignError::Protocol(format!("base64 screenshot invalide : {e}")))?;
@@ -1106,6 +1157,72 @@ fn canonical_roots(spec: &DesignSpec) -> Result<Vec<PathBuf>, DesignError> {
         ));
     }
     Ok(out)
+}
+
+/// Extrait les identifiants de nœuds de premier niveau d'un fichier `.op` JSON local (trimtab-I-0006).
+/// Plafonné à 16 Mio (D015). Retourne `None` si le fichier n'est pas lisible ou dépasse la limite.
+fn extract_top_level_node_ids_from_op_file(path: &Path) -> Option<Vec<String>> {
+    const MAX_OP_PREPARSE_BYTES: u64 = 16 * 1024 * 1024;
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > MAX_OP_PREPARSE_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    Some(extract_top_level_node_ids_from_value(&val))
+}
+
+/// Extrait les identifiants de nœuds de premier niveau depuis un JSON `.op` ou une réponse `inspect`.
+fn extract_top_level_node_ids_from_value(val: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    let push_children = |arr: &[Value], out: &mut Vec<String>| {
+        for item in arr.iter().take(64) {
+            if let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !out.iter().any(|existing| existing == id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    };
+
+    if let Some(children) = val.get("children").and_then(Value::as_array) {
+        push_children(children, &mut ids);
+    }
+    if ids.is_empty() {
+        if let Some(nodes) = val.get("nodes").and_then(Value::as_array) {
+            push_children(nodes, &mut ids);
+        }
+    }
+    if ids.is_empty() {
+        if let Some(pages) = val.get("pages").and_then(Value::as_array) {
+            let active_page_id = val
+                .get("activePageId")
+                .or_else(|| val.get("active_page_id"))
+                .and_then(Value::as_str);
+            let target_page = active_page_id
+                .and_then(|aid| {
+                    pages
+                        .iter()
+                        .find(|p| p.get("id").and_then(Value::as_str) == Some(aid))
+                })
+                .or_else(|| pages.first());
+            if let Some(children) = target_page
+                .and_then(|p| p.get("children"))
+                .and_then(Value::as_array)
+            {
+                push_children(children, &mut ids);
+            }
+        }
+    }
+    ids
 }
 
 fn validate_raw_path_input(raw: &str) -> Result<&Path, DesignError> {

@@ -13,7 +13,10 @@ pub use adapters::{adapter_for, compute_hmac_sha256_hex, ForgeAdapter, Normalize
 pub use replicator::{
     spawn_replication_worker, ForgeEngine, JobProcessReport, WebhookIngestReport,
 };
-pub use transport::{apply_git_http_auth, git_http_basic_auth_header, sanitize_git_stderr};
+pub use transport::{
+    allow_file_git_urls, apply_git_http_auth, git_http_basic_auth_header, git_ls_remote_head_async,
+    git_shallow_clone_into_async, sanitize_git_stderr, validate_git_clone_url,
+};
 
 static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -214,7 +217,44 @@ impl EphemeralWorkspace {
 
 impl Drop for EphemeralWorkspace {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if std::fs::remove_dir_all(&self.path).is_err() {
+            // Sous Windows, `git clone` pose parfois l'attribut lecture seule sur `.git/objects/pack/*`.
+            clear_readonly_recursive(&self.path);
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn clear_readonly_recursive(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                clear_readonly_recursive(&p);
+            }
+            let perms = meta.permissions();
+            if perms.readonly() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut updated = perms;
+                    updated.set_mode(updated.mode() | 0o200);
+                    let _ = std::fs::set_permissions(&p, updated);
+                }
+                #[cfg(not(unix))]
+                {
+                    let mut updated = perms;
+                    updated.set_readonly(false);
+                    let _ = std::fs::set_permissions(&p, updated);
+                }
+            }
+        }
     }
 }
 

@@ -163,13 +163,12 @@ SYNC_SCRIPT="$HOME/.trimtab-vault-git/sync-$PROJECT_ID.sh"
 cat > "$SYNC_SCRIPT" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-G="git --git-dir=$VAULT_GIT_DIR --work-tree=$VAULT_DIR"
-\$G add -A
-if ! \$G diff --cached --quiet; then
-  \$G commit -m "sync(vault): mise à jour automatique \$(date -Iseconds)"
+git --git-dir="$VAULT_GIT_DIR" --work-tree="$VAULT_DIR" add -A
+if ! git --git-dir="$VAULT_GIT_DIR" --work-tree="$VAULT_DIR" diff --cached --quiet; then
+  git --git-dir="$VAULT_GIT_DIR" --work-tree="$VAULT_DIR" commit -m "sync(vault): mise à jour automatique \$(date -Iseconds)"
 fi
-if \$G remote get-url origin >/dev/null 2>&1; then
-  \$G push -u origin main
+if git --git-dir="$VAULT_GIT_DIR" remote get-url origin >/dev/null 2>&1; then
+  git --git-dir="$VAULT_GIT_DIR" --work-tree="$VAULT_DIR" push -u origin main
 fi
 EOF
 chmod +x "$SYNC_SCRIPT"
@@ -292,8 +291,17 @@ pub fn render_remote_vault_sync_compose(project_id: &str) -> String {
         })
         .collect::<String>();
     format!(
-        r#"# Extrait Docker Compose — Synchronisation d'un vault distant pour Trimtab standalone (`{project_id}`)
-# À ajouter à votre pile Trimtab distante (durci : non-root, read_only, zéro secret en clair D010).
+        r#"# Recommandé depuis Trimtab v1.12.0 : Vault Git natif dans `pack.yaml` (zéro sidecar git-sync !)
+# Déclarez directement dans Projets & Setup → Vaults (ou pack.yaml) :
+#   vaults:
+#     - id: principal
+#       name: "Vault {project_id}"
+#       git_url: "https://git.exemple.tld/org/{project_id}-vault.git"
+#       branch: "main"
+#       token_env: "TRIMTAB_GITHUB_TOKEN_{env_slug}"   # résolu via *_FILE en priorité (D010)
+#       role: docs
+#
+# Repli optionnel (sidecar Docker Compose `git-sync` durci) si vous préférez un volume local monté :
 services:
   vault-sync-{project_id}:
     image: registry.k8s.io/git-sync/git-sync:v4.4.0

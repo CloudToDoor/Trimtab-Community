@@ -265,14 +265,17 @@ pub async fn list_projects(
 ) -> Result<Json<Vec<ProjectSummary>>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let registry = state.packs.snapshot();
+    let default_project = crate::api::resolve_default_project_id(&state);
     let projects = registry
         .projects
         .values()
         .map(|p| ProjectSummary {
             project_id: p.project_id.clone(),
+            name: p.manifest.name.clone(),
             pack_id: p.manifest.id.clone(),
             pack_sha256: p.sha256.clone(),
             qdrant_prefix: p.qdrant_prefix.clone(),
+            is_default: default_project.as_deref() == Some(p.project_id.as_str()),
         })
         .collect();
     Ok(Json(projects))

@@ -803,6 +803,20 @@ impl RadarEngine {
             });
         };
 
+        if vault.is_git() {
+            return Ok(ExportMarkdownResult {
+                finding_id: finding.id,
+                written_to_vault: false,
+                vault_id: Some(vault.id.clone()),
+                relative_path: rel_path,
+                note: Some(format!(
+                    "Le vault '{}' est synchronisé depuis Git en lecture seule : contenu Markdown prêt à copier dans votre vault local.",
+                    vault.id
+                )),
+                markdown,
+            });
+        }
+
         if !vault.path.is_dir() {
             return Ok(ExportMarkdownResult {
                 finding_id: finding.id,

@@ -123,7 +123,7 @@
         <span class="reindex-meter" aria-hidden="true"><span id="reindexPillBar"></span></span>
         <span class="reindex-pill-pct" id="reindexPillPct">0 %</span>
       </button>
-      <span id="liveBadge" class="badge live-pill" title="Flux temps réel SSE (/v1/projects/{project_id}/events)">
+      <span id="liveBadge" class="badge live-pill" title="Synchronisation en direct">
         <span class="dot off" id="liveDot"></span><span id="liveText">Hors ligne</span>
       </span>
 
@@ -135,28 +135,28 @@
         <svg id="themeIconSvg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
       </button>
 
-      <span id="oidcUserBadge" class="badge accent oidc-user-badge" style="display:none" title="Identité OIDC vérifiée"></span>
+      <span id="oidcUserBadge" class="badge accent oidc-user-badge" style="display:none" title="Compte connecté"></span>
       <button class="sm primary pill" id="btnOidcLoginTop" style="display:none">Se connecter</button>
-      <button class="sm ghost" id="btnOidcLogout" style="display:none" title="Fermer la session OIDC">Déconnexion</button>
+      <button class="sm ghost" id="btnOidcLogout" style="display:none" title="Se déconnecter">Déconnexion</button>
 
       <!-- Menu Profil / Session en Popover Top Layer natif -->
       <div id="localProfileWrap">
-        <button class="profile-btn" id="btnProfileMenu" type="button" popovertarget="profilePopover" title="Identité et rôle de session">
-          <span class="profile-avatar" id="profileAvatar">L</span>
-          <span id="profileLabel">local-admin</span>
+        <button class="profile-btn" id="btnProfileMenu" type="button" popovertarget="profilePopover" title="Profil et permissions">
+          <span class="profile-avatar" id="profileAvatar">A</span>
+          <span id="profileLabel">Administrateur local</span>
           <span class="profile-role-dot" id="profileRoleDot"></span>
         </button>
         <div class="profile-popover" id="profilePopover" popover="auto">
           <div class="profile-pop-head">
-            <span class="profile-avatar" id="profileAvatarPop">L</span>
+            <span class="profile-avatar" id="profileAvatarPop">A</span>
             <div>
-              <div style="font-weight:650;font-size:13.5px" id="profilePopName">local-admin</div>
+              <div style="font-weight:650;font-size:13.5px" id="profilePopName">Administrateur local</div>
               <div style="font-size:11.5px;color:var(--muted)" id="profilePopRole">Session locale • Humain</div>
             </div>
           </div>
           <div class="field">
             <label for="actorInput">Nom d'utilisateur</label>
-            <input id="actorInput" value="local-admin" autocomplete="off" title="Identité locale (X-Trimtab-Actor)">
+            <input id="actorInput" value="local-admin" autocomplete="off" title="Nom d'affichage en mode local">
           </div>
           <div class="field">
             <label for="roleSelect">Mode de permission</label>
@@ -174,7 +174,7 @@
   </header>
 
   <main class="content">
-    <!-- ÉCRAN DE CONNEXION OIDC PKCE -->
+    <!-- ÉCRAN DE CONNEXION SÉCURISÉE -->
     <section class="auth-gate" id="oidcGate" aria-live="polite">
       <div style="display:flex;flex-direction:column;align-items:center;gap:12px">
         <div class="brand-logo" style="width:48px;height:48px;border-radius:14px" aria-hidden="true">
@@ -182,17 +182,17 @@
         </div>
         <div>
           <h2>Connexion à Trimtab</h2>
-          <p id="oidcGateSub" style="margin-top:4px">Authentifiez-vous via votre fournisseur d'identité pour continuer.</p>
+          <p id="oidcGateSub" style="margin-top:4px">Connectez-vous avec votre compte d'organisation pour continuer.</p>
         </div>
       </div>
       <div class="meta" id="oidcGateMeta" style="justify-content:center"></div>
       <div class="auth-gate-err" id="oidcGateErr"></div>
-      <button class="primary pill" id="btnOidcLogin" style="width:100%;padding:11px 16px;font-size:14px">Se connecter (OIDC PKCE)</button>
+      <button class="primary pill" id="btnOidcLogin" style="width:100%;padding:11px 16px;font-size:14px">Se connecter</button>
       <details id="oidcAdvancedDetails">
-        <summary>Mode avancé : utiliser un jeton Bearer JWT</summary>
+        <summary>Mode avancé : connexion par jeton d'accès</summary>
         <div class="row" style="margin-top:10px">
           <div class="secret-field">
-            <input id="bearerInput" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" placeholder="Coller un jeton Bearer JWT…" title="Jeton Bearer OIDC">
+            <input id="bearerInput" type="text" class="secret-input masked" autocomplete="off" spellcheck="false" autocapitalize="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" placeholder="Coller un jeton d'accès…" title="Jeton d'accès">
             <button type="button" class="secret-toggle" id="btnToggleBearerEye" aria-pressed="false" aria-label="Afficher ou masquer le jeton" title="Afficher / masquer">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
@@ -324,7 +324,7 @@
                 <th aria-sort="none"><button type="button" class="sort-btn" data-sort-key="title">Titre <span class="sort-ind">↕</span></button></th>
                 <th aria-sort="none"><button type="button" class="sort-btn" data-sort-key="state">État <span class="sort-ind">↕</span></button></th>
                 <th aria-sort="none"><button type="button" class="sort-btn" data-sort-key="profile">Profil <span class="sort-ind">↕</span></button></th>
-                <th aria-sort="none"><button type="button" class="sort-btn" data-sort-key="owner_session">Session <span class="sort-ind">↕</span></button></th>
+                <th aria-sort="none"><button type="button" class="sort-btn" data-sort-key="owner_session">Pris en charge par <span class="sort-ind">↕</span></button></th>
                 <th></th>
               </tr>
             </thead>
@@ -684,6 +684,7 @@
                 <strong style="font-size:13px">Notes Obsidian</strong>
                 <div class="row">
                   <button class="sm" id="btnVaultRefresh">Lister les notes</button>
+                  <button class="sm ghost" id="btnVaultSyncGit" title="Forcer la synchronisation distante des vaults Git">Synchroniser Git</button>
                   <button class="sm ok" id="btnVaultIndexAll">Indexer</button>
                 </div>
               </div>
@@ -1016,14 +1017,27 @@
           </div>
 
           <div id="wizStep-4" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
-            <div class="meta">Vaults Obsidian associés au projet (sous <span class="mono">/vault</span>) :</div>
+            <div class="meta">Vaults Obsidian associés au projet — <strong>Dépôt Git natif</strong> (recommandé, sans sidecar) ou dossier local monté sous <span class="mono">/vault</span> :</div>
             <div id="wizVaultsList" style="display:flex;flex-direction:column;gap:8px"></div>
-            <div class="row">
-              <input id="wizVaultId" placeholder="id" style="width:110px">
-              <input id="wizVaultName" placeholder="Nom du vault" style="width:160px">
-              <input id="wizVaultPath" placeholder="Chemin (/vault)" style="flex:1;min-width:140px">
+            <div class="row" style="flex-wrap:wrap;gap:8px">
+              <select id="wizVaultMode" style="width:140px" title="Source du vault">
+                <option value="local">Dossier local</option>
+                <option value="git">Dépôt Git natif</option>
+              </select>
+              <input id="wizVaultId" placeholder="id (ex. principal)" style="width:125px">
+              <input id="wizVaultName" placeholder="Nom du vault" style="width:165px">
               <input id="wizVaultRole" value="docs" placeholder="rôle" style="width:95px">
+            </div>
+            <div class="row" id="wizVaultLocalRow" style="gap:8px">
+              <input id="wizVaultPath" placeholder="Chemin local (/vault)" style="flex:1;min-width:160px">
               <button class="sm ok" id="btnWizAddVault">+ Ajouter</button>
+            </div>
+            <div class="grid-2" id="wizVaultGitRow" style="display:none;gap:8px">
+              <input id="wizVaultGitUrl" placeholder="URL Git (https://git.exemple.tld/org/vault.git)">
+              <input id="wizVaultBranch" placeholder="Branche (défaut : main)">
+              <input id="wizVaultTokenEnv" placeholder="Variable jeton (ex. TRIMTAB_VAULT_TOKEN)">
+              <input id="wizVaultSubdir" placeholder="Sous-dossier optionnel (ex. docs)">
+              <div style="grid-column:1/-1"><button class="sm ok" id="btnWizAddVaultGit">+ Ajouter le vault Git</button></div>
             </div>
           </div>
 

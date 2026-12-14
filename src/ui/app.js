@@ -337,12 +337,13 @@ function initComboboxes() {
 /* ---------------- Profil, Thème & Champ secret anti-Bitwarden ---------------- */
 function syncProfileBadge() {
   const actor = ($("actorInput")?.value || "local-admin").trim() || "local-admin";
+  const label = formatActorLabel(actor);
   const role = $("roleSelect")?.value || "human";
-  const initial = actor.slice(0, 1).toUpperCase() || "L";
+  const initial = label.slice(0, 1).toUpperCase() || "A";
   if ($("profileAvatar")) $("profileAvatar").textContent = initial;
   if ($("profileAvatarPop")) $("profileAvatarPop").textContent = initial;
-  if ($("profileLabel")) $("profileLabel").textContent = actor;
-  if ($("profilePopName")) $("profilePopName").textContent = actor;
+  if ($("profileLabel")) $("profileLabel").textContent = label;
+  if ($("profilePopName")) $("profilePopName").textContent = label;
   if ($("profilePopRole")) $("profilePopRole").textContent = `Session locale • ${role === "human" ? "Humain" : "Agent IA"}`;
   if ($("profileRoleDot")) $("profileRoleDot").className = `profile-role-dot ${role === "agent" ? "agent" : ""}`;
 }
@@ -481,8 +482,93 @@ function isOpaqueIdentifier(val) {
   const s = String(val || "").trim();
   if (!s) return true;
   if (/^\d{8,}$/.test(s)) return true;
+  if (/^\d{8,}@/.test(s)) return true;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  if (/^[a-z0-9_-]+\|[a-z0-9._-]{6,}$/i.test(s)) return true;
   return false;
+}
+
+const LAST_PROJECT_STORAGE_KEY = "trimtab-last-project";
+const OIDC_RETURN_PROJECT_KEY = "trimtab_oidc_return_project";
+
+function persistLastProject(projectId) {
+  if (!projectId) return;
+  try { localStorage.setItem(LAST_PROJECT_STORAGE_KEY, projectId); } catch {}
+}
+
+function readLastProject() {
+  try { return (localStorage.getItem(LAST_PROJECT_STORAGE_KEY) || "").trim(); } catch { return ""; }
+}
+
+function projectDisplayName(projectId) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return "";
+  const hit = (state.projects || []).find(p => p.project_id === pid)
+    || (state.overview?.projects || []).find(p => p.project_id === pid);
+  const name = hit?.name && String(hit.name).trim();
+  return name || pid;
+}
+
+function opaqueTail(val) {
+  const s = String(val || "").trim();
+  if (/^\d{8,}@/.test(s)) return s.split("@")[0].slice(-4);
+  return s.slice(-4);
+}
+
+function formatActorLabel(rawActor) {
+  const s = String(rawActor || "").trim();
+  if (!s) return "Inconnu";
+  const known = {
+    "local-admin": "Administrateur local",
+    "agent-local": "Agent local",
+    "system": "Système",
+    "oidc-user": "Utilisateur connecté",
+    "oidc": "Utilisateur connecté"
+  };
+  if (known[s]) return known[s];
+  const ident = state.oidcIdentity;
+  if (ident && (s === ident.subject || s === ident.actor) && ident.displayName && !isOpaqueIdentifier(ident.displayName)) {
+    return ident.displayName;
+  }
+  if (isOpaqueIdentifier(s)) {
+    return `Compte (…${opaqueTail(s)})`;
+  }
+  return s;
+}
+
+function formatSessionLabel(rawSession) {
+  const s = String(rawSession || "").trim();
+  if (!s) return "—";
+  const viewer = typeof getCurrentViewer === "function" ? getCurrentViewer() : null;
+  if (viewer && s === viewer.sessionId) return "Votre session";
+  if (s.startsWith("ui-")) {
+    const inner = s.slice(3).trim();
+    return inner ? `Interface (${formatActorLabel(inner)})` : "Interface";
+  }
+  if (isOpaqueIdentifier(s)) {
+    return `Session (…${opaqueTail(s)})`;
+  }
+  const prefixes = [
+    ["claude-code", "Claude Code"],
+    ["claude", "Claude"],
+    ["antigravity", "Antigravity"],
+    ["codex", "Codex"],
+    ["cursor", "Cursor"],
+    ["tron", "Tron"],
+    ["agent", "Agent"],
+    ["cli", "CLI"]
+  ];
+  const lower = s.toLowerCase();
+  for (const [pfx, label] of prefixes) {
+    if (lower === pfx) return label;
+    if (lower.startsWith(`${pfx}-`) || lower.startsWith(`${pfx}_`)) {
+      const rest = s.slice(pfx.length + 1).trim();
+      if (!rest || isOpaqueIdentifier(rest)) return label;
+      const shortRest = rest.length > 18 ? `${rest.slice(0, 16)}…` : rest;
+      return `${label} (${shortRest})`;
+    }
+  }
+  return s;
 }
 
 function cleanClaim(obj, key) {
@@ -521,7 +607,7 @@ function resolveOidcIdentity(accessClaims, idClaims, viewer) {
 
   const claimActor = pickReadableClaim(
     sources,
-    ["preferred_username", "nickname", "name", "given_name", "email", "username"],
+    ["name", "preferred_username", "nickname", "given_name", "email", "username"],
     subject
   );
   const fullName = pickReadableClaim(sources, ["name", "given_name"], subject);
@@ -577,13 +663,13 @@ async function resolveOidcEndpoints() {
   if ((!authorizationEndpoint || !tokenEndpoint) && cfg.issuer_url) {
     const discUrl = `${cfg.issuer_url.replace(/\/+$/, "")}/.well-known/openid-configuration`;
     const resp = await fetch(discUrl);
-    if (!resp.ok) throw new Error(`Découverte OIDC impossible (HTTP ${resp.status})`);
+    if (!resp.ok) throw new Error(`Service de connexion inaccessible (code ${resp.status})`);
     const doc = await resp.json();
     authorizationEndpoint = authorizationEndpoint || doc.authorization_endpoint || "";
     tokenEndpoint = tokenEndpoint || doc.token_endpoint || "";
     endSessionEndpoint = endSessionEndpoint || doc.end_session_endpoint || "";
   }
-  if (!authorizationEndpoint || !tokenEndpoint) throw new Error("Endpoints OIDC introuvables");
+  if (!authorizationEndpoint || !tokenEndpoint) throw new Error("Configuration du fournisseur d'identité incomplète");
   return { authorizationEndpoint, tokenEndpoint, endSessionEndpoint };
 }
 
@@ -614,15 +700,17 @@ function updateOidcUiState(reasonMsg = "") {
     $("btnOidcLogout").style.display = "none";
     $("btnOidcLoginTop").style.display = "inline-flex";
     const cfg = state.authConfig || {};
-    $("oidcGateSub").textContent = cfg.issuer_url
-      ? `Fournisseur OIDC : ${cfg.issuer_url}`
-      : "Authentification OIDC active sur cette instance Trimtab.";
-    $("oidcGateMeta").innerHTML = `<span class="badge">PKCE S256</span><span class="badge mono">${esc(cfg.role_claim || "roles")}</span>`;
+    let issuerHost = "";
+    try { if (cfg.issuer_url) issuerHost = new URL(cfg.issuer_url).host; } catch {}
+    $("oidcGateSub").textContent = issuerHost
+      ? `Connectez-vous avec votre compte d'organisation (${issuerHost}).`
+      : "Connectez-vous avec votre compte d'organisation pour accéder à Trimtab.";
+    $("oidcGateMeta").innerHTML = `<span class="badge">Connexion sécurisée</span>${issuerHost ? `<span class="badge">${esc(issuerHost)}</span>` : ""}`;
     const canPkce = Boolean(cfg.client_id && cfg.issuer_url);
     $("btnOidcLogin").disabled = !canPkce;
     $("btnOidcLoginTop").disabled = !canPkce;
     if (!canPkce && !reasonMsg) {
-      setOidcGateError("TRIMTAB_OIDC_CLIENT_ID n'est pas configuré pour le bouton PKCE. Utilisez le mode avancé ci-dessous.");
+      setOidcGateError("La connexion automatique n'est pas encore configurée sur ce serveur. Utilisez la connexion par jeton d'accès ci-dessous.");
     } else {
       setOidcGateError(reasonMsg);
     }
@@ -640,11 +728,11 @@ function updateOidcUiState(reasonMsg = "") {
   const ident = resolveOidcIdentity(accessClaims, idClaims, viewer);
   state.oidcIdentity = ident;
   const badge = $("oidcUserBadge");
-  badge.textContent = `${ident.displayName} • ${ident.role}`;
-  const tipParts = [ident.fullName || ident.displayName];
-  if (ident.email && ident.email !== ident.displayName) tipParts.push(ident.email);
-  if (ident.subject && ident.subject !== ident.displayName) tipParts.push(`sub: ${ident.subject}`);
-  tipParts.push(`rôle: ${ident.role}`);
+  const readableName = formatActorLabel(ident.displayName);
+  badge.textContent = `${readableName} • ${roleLabel(ident.role)}`;
+  const tipParts = [ident.fullName || readableName];
+  if (ident.email && ident.email !== readableName) tipParts.push(ident.email);
+  tipParts.push(`Rôle : ${roleLabel(ident.role)}`);
   badge.title = tipParts.filter(Boolean).join(" • ");
   badge.className = ident.role === "human" ? "badge ok oidc-user-badge" : "badge accent oidc-user-badge";
   badge.style.display = "inline-block";
@@ -662,9 +750,11 @@ function clearOidcSession(reasonMsg = "") {
 
 async function startOidcLogin() {
   const cfg = state.authConfig || {};
-  if (!cfg.client_id) { setOidcGateError("TRIMTAB_OIDC_CLIENT_ID requis."); return; }
+  if (!cfg.client_id) { setOidcGateError("Connexion automatique non configurée par l'administrateur."); return; }
   try {
     setOidcGateError("");
+    const urlProj = new URLSearchParams(window.location.search).get("project");
+    if (urlProj) sessionStorage.setItem(OIDC_RETURN_PROJECT_KEY, urlProj);
     const { authorizationEndpoint, tokenEndpoint } = await resolveOidcEndpoints();
     const verifier = randomUrlSafe(48);
     const challenge = await sha256Base64Url(verifier);
@@ -684,7 +774,7 @@ async function startOidcLogin() {
     });
     window.location.assign(`${authorizationEndpoint}?${params.toString()}`);
   } catch (err) {
-    setOidcGateError(`Connexion OIDC impossible : ${err.message}`);
+    setOidcGateError(`Connexion impossible : ${err.message}`);
   }
 }
 
@@ -697,7 +787,7 @@ async function handleOidcCallbackIfPresent() {
   if (oauthErr) {
     const desc = params.get("error_description") || oauthErr;
     history.replaceState({}, "", "/");
-    clearOidcSession(`Refus OIDC : ${desc}`);
+    clearOidcSession(`Connexion refusée : ${desc}`);
     return true;
   }
 
@@ -714,7 +804,7 @@ async function handleOidcCallbackIfPresent() {
   history.replaceState({}, "", "/");
 
   if (!expectedState || returnedState !== expectedState || !verifier) {
-    clearOidcSession("État PKCE invalide ou expiré. Relancez la connexion.");
+    clearOidcSession("Votre demande de connexion a expiré. Veuillez réessayer.");
     return true;
   }
 
@@ -737,7 +827,7 @@ async function handleOidcCallbackIfPresent() {
     const accessTok = typeof tokData.access_token === "string" ? tokData.access_token : "";
     const idTok = typeof tokData.id_token === "string" ? tokData.id_token : "";
     const chosen = accessTok.split(".").length === 3 ? accessTok : (idTok || accessTok);
-    if (!chosen) throw new Error("Aucun jeton JWT retourné par le fournisseur OIDC");
+    if (!chosen) throw new Error("Aucun jeton d'accès retourné par le fournisseur d'identité");
 
     state.oidcToken = chosen;
     state.oidcIdToken = idTok;
@@ -746,7 +836,7 @@ async function handleOidcCallbackIfPresent() {
     updateOidcUiState();
     return true;
   } catch (err) {
-    clearOidcSession(`Échange PKCE échoué : ${err.message}`);
+    clearOidcSession(`Impossible de finaliser la connexion : ${err.message}`);
     return true;
   }
 }
@@ -774,8 +864,8 @@ async function api(path, opts = {}) {
   let data = {};
   try { data = await res.json(); } catch {}
   if (res.status === 401 && state.oidcEnabled) {
-    clearOidcSession("Session OIDC expirée (HTTP 401). Veuillez vous reconnecter.");
-    throw new OidcUnauthorizedError(data.message || "Authentification OIDC requise");
+    clearOidcSession("Votre session a expiré. Veuillez vous reconnecter.");
+    throw new OidcUnauthorizedError(data.message || "Connexion requise");
   }
   if (!res.ok) {
     // Le statut et le code d'erreur suivent l'exception : l'appelant peut distinguer, par
@@ -859,7 +949,7 @@ function buildSpotlightCatalog(query) {
   const items = [];
 
   const actions = [
-    { group: "Actions rapides", title: "Créer une nouvelle tâche", sub: `Dans ${state.project}`, run: () => openCreateTaskModal() },
+    { group: "Actions rapides", title: "Créer une nouvelle tâche", sub: `Dans ${projectDisplayName(state.project)}`, run: () => openCreateTaskModal() },
     { group: "Actions rapides", title: "Ouvrir une attente humaine", sub: "Demander une validation", run: () => openCreateWaitModal() },
     { group: "Actions rapides", title: "Nouveau projet (Step 0)", sub: "Assistant guidé sans YAML", run: () => { resetProjectWizard(); setView("projects"); } },
     { group: "Actions rapides", title: "Changer le thème Clair / Sombre", sub: "Apparence", run: () => $("btnTheme").click() },
@@ -882,12 +972,12 @@ function buildSpotlightCatalog(query) {
 
   const projHits = state.projects.filter(p => p.project_id !== state.project).map(p => ({
     group: "Changer de projet",
-    title: p.project_id,
-    sub: `Pack ${p.pack_id}`,
+    title: p.name?.trim() || p.project_id,
+    sub: p.name?.trim() && p.name.trim() !== p.project_id ? `${p.project_id}${p.is_default ? " • par défaut" : ""}` : `Pack ${p.pack_id}`,
     run: () => {
       $("projectSelect").value = p.project_id;
       $("projectSelect").dispatchEvent(new Event("change"));
-      toast(`Projet actif : ${p.project_id}`, "ok");
+      toast(`Projet actif : ${p.name?.trim() || p.project_id}`, "ok");
     }
   }));
 
@@ -1033,14 +1123,15 @@ function connectLiveEvents() {
   if (state.oidcEnabled && state.oidcToken) url += `?access_token=${encodeURIComponent(state.oidcToken)}`;
 
   state.sseProject = state.project;
-  setLiveBadge("reconnecting", "Connexion…", `Flux SSE : ${state.project}`);
+  const projLabel = projectDisplayName(state.project);
+  setLiveBadge("reconnecting", "Connexion…", `Connexion en direct : ${projLabel}`);
   const es = new EventSource(url);
   state.sse = es;
 
   const markLive = () => {
     if (state.sse !== es) return;
     state.sseReconnectDelay = 1000;
-    setLiveBadge("live", "En direct", `Flux temps réel actif sur '${state.project}'`);
+    setLiveBadge("live", "En direct", `Synchronisation en direct active sur « ${projectDisplayName(state.project)} »`);
   };
   es.addEventListener("open", markLive);
   es.addEventListener("connected", markLive);
@@ -1084,15 +1175,25 @@ async function loadProjects(keepProjectId = null) {
   for (const p of projects) {
     const opt = document.createElement("option");
     opt.value = p.project_id;
-    opt.textContent = p.project_id;
+    opt.textContent = (p.name && p.name.trim()) ? p.name.trim() : p.project_id;
     sel.appendChild(opt);
   }
+  const urlProject = new URLSearchParams(window.location.search).get("project")
+    || sessionStorage.getItem(OIDC_RETURN_PROJECT_KEY)
+    || "";
+  if (sessionStorage.getItem(OIDC_RETURN_PROJECT_KEY)) {
+    sessionStorage.removeItem(OIDC_RETURN_PROJECT_KEY);
+  }
+  const lastProject = readLastProject();
   const preferred = (keepProjectId && projects.find(p => p.project_id === keepProjectId))
-    || projects.find(p => p.project_id === "trimtab")
+    || (urlProject && projects.find(p => p.project_id === urlProject))
+    || (lastProject && projects.find(p => p.project_id === lastProject))
+    || projects.find(p => p.is_default)
     || projects[0];
   if (preferred) {
     state.project = preferred.project_id;
     sel.value = state.project;
+    persistLastProject(state.project);
   }
   comboboxes.get("projectSelect")?.syncFromSelect();
 }
@@ -1184,12 +1285,13 @@ function renderDashboard(m, activeTasks, openInbox) {
   const greet = hour < 18 ? "Bonjour" : "Bonsoir";
   const displayName = viewer.greetingName || "";
 
+  const projLabel = projectDisplayName(state.project);
   $("dashHeroTitle").textContent = `${greet}${displayName ? ` ${displayName}` : ""}`;
   $("dashHeroSub").textContent = blocking > 0
-    ? `${plural(blocking, "validation bloquante attend", "validations bloquantes attendent")} votre décision sur « ${state.project} ».`
+    ? `${plural(blocking, "validation bloquante attend", "validations bloquantes attendent")} votre décision sur « ${projLabel} ».`
     : activeTasks.length > 0
-      ? `Tout est fluide sur « ${state.project} » — ${plural(activeTasks.length, "tâche", "tâches")} en cours et aucune attente bloquante.`
-      : `Espace « ${state.project} » prêt — lancez une tâche ou explorez le graphe de code.`;
+      ? `Tout est fluide sur « ${projLabel} » — ${plural(activeTasks.length, "tâche", "tâches")} en cours et aucune attente bloquante.`
+      : `Espace « ${projLabel} » prêt — lancez une tâche ou explorez le graphe de code.`;
 
   $("dashKpis").innerHTML = `
     <div class="kpi clickable ${blocking > 0 ? "warn" : ""}" data-goto="waits">
@@ -1275,7 +1377,7 @@ function renderDashboard(m, activeTasks, openInbox) {
           </div>
           <div class="meta" style="font-size:11.5px">
             <span class="mono">${esc(e.entity_id)}</span>
-            <span>par ${esc(e.actor)}</span>
+            <span title="${esc(e.actor)}">par ${esc(formatActorLabel(e.actor))}</span>
           </div>
         </div>
       </div>`).join("")
@@ -1401,7 +1503,7 @@ function renderKanban() {
             </div>
           </div>
           <div class="task-card-title">${esc(t.title)}</div>
-          <div class="meta" style="font-size:11.5px;flex-wrap:nowrap;min-width:0"><span style="flex:0 0 auto">v${t.version}</span>${t.owner_session ? `<span class="mono task-owner-chip" title="@${esc(t.owner_session)}">@${esc(t.owner_session)}</span>` : ""}</div>
+          <div class="meta" style="font-size:11.5px;flex-wrap:nowrap;min-width:0"><span style="flex:0 0 auto">v${t.version}</span>${t.owner_session ? `<span class="task-owner-chip" title="${esc(t.owner_session)}">${esc(formatSessionLabel(t.owner_session))}</span>` : ""}</div>
         </div>`;
       }).join("") : '<div class="empty" style="padding:20px 4px">—</div>'}
     </div>`;
@@ -1417,7 +1519,7 @@ function renderKanban() {
           <td style="font-weight:550">${esc(t.title)}</td>
           <td><span class="badge ${t.state === "clos" ? "ok" : t.state === "en_attente_utilisateur" ? "danger" : "accent"}">${esc(t.state)}</span></td>
           <td><span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(profileLabel(t.profile))}</span></td>
-          <td class="mono" style="color:var(--muted)">${t.owner_session ? esc(t.owner_session) : "—"}</td>
+          <td style="color:var(--muted)" title="${t.owner_session ? esc(t.owner_session) : ""}">${t.owner_session ? esc(formatSessionLabel(t.owner_session)) : "—"}</td>
           <td style="text-align:right"><button class="xs ghost">Ouvrir →</button></td>
         </tr>`).join("")
       : '<tr><td colspan="6" class="empty">Aucune tâche ne correspond à ces filtres.</td></tr>';
@@ -1445,7 +1547,7 @@ function getCurrentViewer() {
   }
   const actor = ($("actorInput")?.value || "local-admin").trim() || "local-admin";
   const role = $("roleSelect")?.value || state.overview?.viewer?.role || "human";
-  return { actor, displayName: actor, greetingName: formatGreetingName(actor), role, sessionId: `ui-${actor}`, isHuman: role === "human" };
+  return { actor, displayName: formatActorLabel(actor), greetingName: formatGreetingName(actor === "local-admin" ? "" : actor), role, sessionId: `ui-${actor}`, isHuman: role === "human" };
 }
 
 function getGateDef(gateId) {
@@ -1586,7 +1688,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
   } else if (t.state === "suspendue") {
     blockers.push(`Tâche suspendue : cliquez sur « Reprendre » pour revenir à « ${t.previous_state || "execution"} ».`);
   } else if (nextState) {
-    if (sessionBlocked) blockers.push(`Verrouillée par la session « ${t.owner_session} » : passez en mode Humain ou libérez le verrou.`);
+    if (sessionBlocked) blockers.push(`Prise en charge par « ${formatSessionLabel(t.owner_session)} » : passez en mode Humain ou libérez le verrou.`);
     if (blockingWaits.length > 0) blockers.push(`${plural(blockingWaits.length, "attente humaine bloquante ouverte", "attentes humaines bloquantes ouvertes")}.`);
     for (const g of missingGates) {
       const def = getGateDef(g.gate_id);
@@ -1677,7 +1779,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
   const recentOutcomesHtml = recentRejected.length
     ? `<div class="item-card warn">
         <div class="between"><strong>Attentes récemment refusées (${recentRejected.length})</strong><span class="badge danger">Refus humain</span></div>
-        ${recentRejected.map(w => `<div class="meta" style="margin-top:6px"><strong class="mono">${esc(w.id)}</strong> — ${esc(w.resolution_note || "Refusée")} <span style="opacity:.7">(${esc(w.resolved_by_actor || "humain")})</span></div>`).join("")}
+        ${recentRejected.map(w => `<div class="meta" style="margin-top:6px"><strong class="mono">${esc(w.id)}</strong> — ${esc(w.resolution_note || "Refusée")} <span style="opacity:.7" title="${esc(w.resolved_by_actor || "")}">(${esc(w.resolved_by_actor ? formatActorLabel(w.resolved_by_actor) : "humain")})</span></div>`).join("")}
       </div>`
     : "";
 
@@ -1689,7 +1791,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
           <span class="badge accent">${esc(t.state)}</span>
           <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(profileLabel(t.profile))}</span>
           <span>v${t.version}</span>
-          ${t.owner_session ? `<span class="mono">@${esc(t.owner_session)}</span>` : "<span>non revendiquée</span>"}
+          ${t.owner_session ? `<span title="${esc(t.owner_session)}">${esc(formatSessionLabel(t.owner_session))}</span>` : "<span>non revendiquée</span>"}
           ${t.git_branch ? `<span class="mono">${esc(t.git_branch)}</span>` : ""}
         </div>
         ${t.description ? `<p style="margin:10px 0 0;white-space:pre-line;color:var(--text)">${esc(t.description)}</p>` : ""}
@@ -1950,7 +2052,7 @@ function execApprovalCardHtml(meta, waitId = null, taskId = null) {
     <div class="meta">
       ${meta.cwd ? `<span class="mono">cwd: ${esc(meta.cwd)}</span>` : ""}
       <span class="mono" title="${esc(meta.command_sha256 || "")}">sha256: ${esc(shortSha)}</span>
-      ${meta.requested_by ? `<span>demandé par <strong>${esc(meta.requested_by)}</strong></span>` : ""}
+      ${meta.requested_by ? `<span title="${esc(meta.requested_by)}">demandé par <strong>${esc(formatActorLabel(meta.requested_by))}</strong></span>` : ""}
       ${meta.reason ? `<span>Motif : ${esc(meta.reason)}</span>` : ""}
     </div>
     <div class="row wait-actions-row">
@@ -1996,8 +2098,8 @@ function execHistoryCardHtml(r) {
     <div class="exec-cmd-box">${esc(r.command)}</div>
     <div class="meta">
       <span class="mono" title="${esc(r.command_sha256 || "")}">sha256: ${esc(shortSha)}</span>
-      <span>par <strong>${esc(r.requested_by)}</strong> (${esc(r.requested_by_role)})</span>
-      ${r.approved_by ? `<span>approuvé par <strong>${esc(r.approved_by)}</strong></span>` : ""}
+      <span title="${esc(r.requested_by)}">par <strong>${esc(formatActorLabel(r.requested_by))}</strong> (${esc(roleLabel(r.requested_by_role))})</span>
+      ${r.approved_by ? `<span title="${esc(r.approved_by)}">approuvé par <strong>${esc(formatActorLabel(r.approved_by))}</strong></span>` : ""}
       ${r.rejection_reason ? `<span style="color:var(--danger)">${esc(r.rejection_reason)}</span>` : ""}
       ${r.reason ? `<span>Motif : ${esc(r.reason)}</span>` : ""}
     </div>
@@ -2179,22 +2281,35 @@ function populateVaultSelector() {
   if (prev && vaults.some(v => v.id === prev)) sel.value = prev;
 }
 
-async function loadVaultNotes() {
+async function loadVaultNotes(forceRefresh = false) {
   const p = encodeURIComponent(state.project);
   const params = new URLSearchParams({ limit: "80" });
   const vid = $("vaultFilterSelect")?.value.trim();
   const pfx = $("vaultPrefixInput")?.value.trim();
   if (vid) params.set("vault_id", vid);
   if (pfx) params.set("prefix", pfx);
+  if (forceRefresh) params.set("refresh", "true");
   const res = await api(`/v1/projects/${p}/vault/list?${params.toString()}`);
+  const vaults = res.vaults || [];
   const notes = res.notes || [];
-  $("vaultNotesList").innerHTML = notes.length
+  const statusBar = vaults.length
+    ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">${vaults.map(v => {
+      const isGit = v.source === "git";
+      const sha = v.commit_sha ? ` · ${v.commit_sha.slice(0, 7)}` : "";
+      const cls = v.last_error ? "danger" : v.available ? (isGit ? "ok" : "accent") : "warn";
+      const tip = v.last_error ? `Erreur : ${v.last_error}` : (isGit ? `Vault Git natif (${v.notes_count ?? 0} notes)` : `Vault local (${v.notes_count ?? 0} notes)`);
+      return `<span class="badge ${cls}" title="${esc(tip)}">${esc(v.name || v.id)}${isGit ? " · Git" : ""}${esc(sha)}${v.last_error ? " ⚠" : ""}</span>`;
+    }).join("")}</div>`
+    : "";
+  const listHtml = notes.length
     ? notes.map(n => `
       <div class="item-card clickable" style="margin-bottom:6px" data-read-vault="${esc(n.vault_id)}" data-read-path="${esc(n.path)}">
         <div class="between"><strong>${esc(n.title)}</strong><span class="badge accent">${esc(n.vault_id)}</span></div>
         <div class="meta mono">${esc(n.path)} • ${fmtBytes(n.size_bytes)}</div>
       </div>`).join("")
     : '<div class="empty">Aucune note trouvée.</div>';
+  $("vaultNotesList").innerHTML = statusBar + listHtml;
+  if (forceRefresh) toast("Vaults synchronisés", "ok");
 }
 
 async function openVaultNoteModal(vaultId, notePath) {
@@ -2302,7 +2417,7 @@ function renderAudit() {
       <td class="mono" style="white-space:nowrap;color:var(--muted)" title="${esc(e.created_at)}">${esc(fmtDateTime(e.created_at))}</td>
       <td><span class="badge accent">${esc(e.action)}</span></td>
       <td class="mono">${esc(e.entity_type)}:${esc(e.entity_id)}</td>
-      <td style="white-space:nowrap">${esc(e.actor)}</td>
+      <td style="white-space:nowrap" title="${esc(e.actor)}">${esc(formatActorLabel(e.actor))}</td>
       <td><span class="badge ${e.actor_role === "human" ? "ok" : ""}">${esc(roleLabel(e.actor_role))}</span></td>
       <td class="mono audit-details">${esc(e.details_json)}</td>
     </tr>`).join("")
@@ -2336,7 +2451,7 @@ function renderAdmin() {
   const viewer = getCurrentViewer();
   $("adminKpis").innerHTML = `
     <div class="kpi"><div class="kpi-label">En service depuis</div><div class="kpi-val">${fmtUptime(eng.uptime_seconds)}</div><div class="kpi-sub">Trimtab v${esc(eng.version)}</div></div>
-    <div class="kpi"><div class="kpi-label">Projets</div><div class="kpi-val">${(ov.projects || []).length}</div><div class="kpi-sub">${(ov.projects || []).map(p => esc(p.project_id)).join(", ")}</div></div>
+    <div class="kpi"><div class="kpi-label">Projets</div><div class="kpi-val">${(ov.projects || []).length}</div><div class="kpi-sub">${(ov.projects || []).map(p => esc(p.name || p.project_id)).join(", ")}</div></div>
     <div class="kpi"><div class="kpi-label">SQLite WAL</div><div class="kpi-val">${fmtBytes(st.db_size_bytes)}</div><div class="kpi-sub">WAL ${fmtBytes(st.wal_size_bytes)} • v${esc(st.sqlite_version)}</div></div>
     <div class="kpi"><div class="kpi-label">Qdrant</div><div class="kpi-val" style="color:${eng.qdrant_reachable ? "var(--ok)" : "var(--warn)"}">${eng.qdrant_reachable ? "Actif" : "Hors ligne"}</div><div class="kpi-sub mono">${esc(eng.qdrant_url)}</div></div>
     <div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">${esc(roleLabel(ov.viewer.role))}</div><div class="kpi-sub" title="${esc(ov.viewer.actor)}">${esc(viewer.displayName)}</div></div>`;
@@ -2368,7 +2483,7 @@ function renderAdmin() {
     </table>`;
 
   if (pk) {
-    $("adminPackTitle").textContent = `${pk.project_id} • ${pk.manifest.id}`;
+    $("adminPackTitle").textContent = `${pk.manifest?.name || pk.project_id} • ${pk.project_id}`;
     renderAdminPackTab(pk, st);
   }
 }
@@ -2402,8 +2517,13 @@ function renderAdminPackTab(pk, st) {
   } else if (tab === "vaults") {
     const vaults = pk.vaults || [];
     box.innerHTML = vaults.length ? `<table>
-      <thead><tr><th>ID</th><th>Nom</th><th>Rôle</th><th>Chemin</th></tr></thead>
-      <tbody>${vaults.map(v => `<tr><td class="mono"><strong>${esc(v.id)}</strong></td><td>${esc(v.name)}</td><td><span class="badge accent">${esc(v.role)}</span></td><td class="mono">${esc(v.path)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Aucun vault configuré.</div>';
+      <thead><tr><th>ID</th><th>Nom</th><th>Rôle</th><th>Source</th></tr></thead>
+      <tbody>${vaults.map(v => {
+        const src = v.git_url
+          ? `<span class="badge ok">Git natif</span> <span class="mono">${esc(v.git_url)}${v.branch ? ` (${esc(v.branch)})` : ""}${v.subdir ? ` / ${esc(v.subdir)}` : ""}</span>${v.token_env ? ` <span class="badge mono">${esc(v.token_env)}</span>` : ""}`
+          : `<span class="badge">Local</span> <span class="mono">${esc(v.path)}</span>`;
+        return `<tr><td class="mono"><strong>${esc(v.id)}</strong></td><td>${esc(v.name)}</td><td><span class="badge accent">${esc(v.role)}</span></td><td>${src}</td></tr>`;
+      }).join("")}</tbody></table>` : '<div class="empty">Aucun vault configuré.</div>';
   } else if (tab === "resources") {
     const resources = pk.resources?.resources || [];
     box.innerHTML = resources.length ? `<table>
@@ -2460,7 +2580,7 @@ function renderAdminPackTab(pk, st) {
 
 /* ---------------- Modales Création ---------------- */
 function openCreateTaskModal() {
-  openModal(`Nouvelle tâche — ${state.project}`, `<form style="display:flex;flex-direction:column;gap:12px">
+  openModal(`Nouvelle tâche — ${projectDisplayName(state.project)}`, `<form style="display:flex;flex-direction:column;gap:12px">
     <div class="field"><label>Titre</label><input name="title" required placeholder="Ex : Refondre la barre de navigation"></div>
     <div class="field"><label>Description</label><textarea name="description" placeholder="Contexte et critères d'acceptation…"></textarea></div>
     <div class="grid-2" style="gap:10px">
@@ -2776,7 +2896,8 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   const pk = await api(`/v1/admin/projects/${encodeURIComponent(projectId)}/pack`);
   state.wizEditMode = !duplicateAsNew && Boolean(pk.editable);
   state.wizRawYamlFiles = {};
-  $("wizHeaderTitle").textContent = state.wizEditMode ? `Modifier « ${pk.project_id} »` : `Cloner « ${pk.project_id} »`;
+  const displayName = pk.manifest?.name || pk.project_id;
+  $("wizHeaderTitle").textContent = state.wizEditMode ? `Modifier « ${displayName} »` : `Cloner « ${displayName} »`;
   $("wizModeBadge").textContent = state.wizEditMode ? `édition → ${pk.source === "data_overlay" ? "overlay" : "/data/packs"}` : "clone → /data/packs";
   $("wizProjectId").value = state.wizEditMode ? pk.project_id : `${pk.project_id}-custom`;
   $("wizProjectId").disabled = state.wizEditMode;
@@ -2787,7 +2908,18 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   state.wizRepos = (pk.repos?.repositories || []).map(r => Object.assign({}, r));
   state.wizVaults = (pk.manifest?.vaults || []).length
     ? pk.manifest.vaults.map(v => Object.assign({}, v))
-    : (pk.vaults || []).map(v => ({ id: v.id, name: v.name, path: v.path, role: v.role }));
+    : (pk.vaults || []).map(v => {
+      const entry = { id: v.id, name: v.name, role: v.role };
+      if (v.git_url) {
+        entry.git_url = v.git_url;
+        if (v.branch) entry.branch = v.branch;
+        if (v.token_env) entry.token_env = v.token_env;
+        if (v.subdir) entry.subdir = v.subdir;
+      } else {
+        entry.path = v.path;
+      }
+      return entry;
+    });
   state.wizResources = (pk.resources?.resources || []).map(r => Object.assign({}, r));
 
   const fillInf = (pfx, obj) => {
@@ -2831,9 +2963,13 @@ function renderWizLists() {
     : '<div class="empty">Aucun dépôt déclaré.</div>';
 
   $("wizVaultsList").innerHTML = state.wizVaults.length
-    ? state.wizVaults.map((v, i) => `
-      <div class="item-card"><div class="between"><span><strong class="mono">${esc(v.id)}</strong> — ${esc(v.name || v.id)} <span class="badge accent">${esc(v.role || "docs")}</span></span>
-        <button class="xs danger" data-wiz-del-vault="${i}">✕</button></div><div class="meta mono">${esc(v.path)}</div></div>`).join("")
+    ? state.wizVaults.map((v, i) => {
+      const desc = v.git_url
+        ? `<span class="badge ok">Git natif</span> ${esc(v.git_url)}${v.branch ? ` (${esc(v.branch)})` : ""}${v.token_env ? ` • ${esc(v.token_env)}` : ""}${v.subdir ? ` • /${esc(v.subdir)}` : ""}`
+        : esc(v.path);
+      return `<div class="item-card"><div class="between"><span><strong class="mono">${esc(v.id)}</strong> — ${esc(v.name || v.id)} <span class="badge accent">${esc(v.role || "docs")}</span></span>
+        <button class="xs danger" data-wiz-del-vault="${i}">✕</button></div><div class="meta mono">${desc}</div></div>`;
+    }).join("")
     : '<div class="empty">Aucun vault déclaré.</div>';
 
   $("wizResourcesList").innerHTML = state.wizResources.length
@@ -2891,20 +3027,30 @@ function renderProjectsManager() {
       : "";
   }
   if ($("projectsManageList")) {
+    const defaultProjId = (state.projects || []).find(p => p.is_default)?.project_id || "";
+    const viewer = getCurrentViewer();
     $("projectsManageList").innerHTML = projs.length
-      ? projs.map(p => `
+      ? projs.map(p => {
+        const isDef = p.project_id === defaultProjId;
+        return `
         <div class="item-card ${p.project_id === state.project ? "selected" : ""}" style="margin-bottom:8px">
           <div class="between">
             <strong>${esc(p.name || p.project_id)}</strong>
-            <span class="badge ${p.editable ? "ok" : ""}">${p.source === "data_overlay" ? "overlay éditable" : p.editable ? "modifiable" : "lecture seule"}</span>
+            <div class="row" style="gap:5px">
+              ${isDef ? '<span class="badge accent" title="Ouvert par défaut si aucun dernier projet en mémoire">★ Par défaut</span>' : ""}
+              <span class="badge ${p.editable ? "ok" : ""}">${p.source === "data_overlay" ? "overlay éditable" : p.editable ? "modifiable" : "lecture seule"}</span>
+            </div>
           </div>
           <div class="meta mono">${esc(p.project_id)} • ${plural(p.repos_count ?? 0, "dépôt", "dépôts")} • ${plural(p.vaults_count ?? 0, "vault", "vaults")}</div>
           <div class="row" style="flex-wrap:wrap">
             ${p.editable ? `<button class="xs primary pill" data-wiz-edit="${esc(p.project_id)}">Modifier</button>` : `<button class="xs pill" data-wiz-overlay="${esc(p.project_id)}">Activer overlay</button><button class="xs ghost" data-wiz-clone="${esc(p.project_id)}">Cloner</button>`}
             ${p.source === "data_overlay" ? `<button class="xs ghost" data-wiz-reset-overlay="${esc(p.project_id)}">Revenir :ro</button>` : ""}
+            ${viewer.isHuman && !isDef ? `<button class="xs ghost" data-set-default-project="${esc(p.project_id)}" title="Ouvrir ce projet par défaut à la connexion">★ Par défaut</button>` : ""}
+            ${viewer.isHuman && isDef ? `<button class="xs ghost" data-clear-default-project="1" title="Réinitialiser le projet par défaut">Retirer défaut</button>` : ""}
             <button class="xs ghost" data-wiz-boot="${esc(p.project_id)}">Kit IA</button>
           </div>
-        </div>`).join("")
+        </div>`;
+      }).join("")
       : '<div class="empty">Aucun projet chargé.</div>';
   }
 }
@@ -2933,7 +3079,7 @@ function downloadTextFile(filename, content) {
 async function loadQuickBootstrap(projectId) {
   const kit = await api(`/v1/admin/bootstrap?project_id=${encodeURIComponent(projectId)}&api_url=${encodeURIComponent(location.origin)}`);
   state.bootstrapKit = kit;
-  $("wizBootProj").textContent = projectId;
+  $("wizBootProj").textContent = projectDisplayName(projectId);
   $("wizBootAgentsPre").textContent = kit.agents_md || "";
   $("wizBootMcpPre").textContent = kit.mcp_config_json || "";
   if ($("wizBootOnboardingPre")) $("wizBootOnboardingPre").textContent = kit.onboarding_prompt || "";
@@ -3071,7 +3217,7 @@ $("btnOidcLoginTop").addEventListener("click", startOidcLogin);
 $("btnOidcLogout").addEventListener("click", () => { clearOidcSession(); toast("Déconnecté", "info"); });
 $("btnApplyBearer").addEventListener("click", async () => {
   const tok = $("bearerInput").value.trim();
-  if (!tok) { setOidcGateError("Collez un jeton Bearer JWT valide."); return; }
+  if (!tok) { setOidcGateError("Collez un jeton d'accès valide."); return; }
   state.oidcToken = tok;
   sessionStorage.setItem(OIDC_KEYS.token, tok);
   updateOidcUiState();
@@ -3089,6 +3235,7 @@ $("btnTheme").addEventListener("click", () => {
 });
 $("projectSelect").addEventListener("change", () => {
   state.project = $("projectSelect").value;
+  persistLastProject(state.project);
   state.selectedTaskId = null;
   state.graphSymbols = [];
   state.selectedSymbol = null;
@@ -3161,7 +3308,8 @@ $("btnInboxTriageAdvisor").addEventListener("click", () => { setView("advisor");
 $("btnGraphSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim(), false).catch(e => toast(e.message, "err")));
 $("btnGraphSemanticSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim(), true).catch(e => toast(e.message, "err")));
 $("graphQueryInput").addEventListener("keydown", e => { if (e.key === "Enter") $("btnGraphSearch").click(); });
-$("btnVaultRefresh").addEventListener("click", () => loadVaultNotes().catch(e => toast(e.message, "err")));
+$("btnVaultRefresh").addEventListener("click", () => loadVaultNotes(false).catch(e => toast(e.message, "err")));
+$("btnVaultSyncGit")?.addEventListener("click", () => loadVaultNotes(true).catch(e => toast(e.message, "err")));
 $("btnVaultIndexAll").addEventListener("click", async () => {
   try {
     const vid = $("vaultFilterSelect").value.trim() || null;
@@ -3249,7 +3397,7 @@ $("btnAdminReloadPacks").addEventListener("click", async () => {
   try {
     const res = await api("/v1/admin/packs/reload", { method: "POST" });
     toast(plural(res.projects_count, "pack rechargé", "packs rechargés"), "ok");
-    await loadProjects(); await refreshAll();
+    await loadProjects(state.project); await refreshAll();
   } catch (e) { toast(e.message, "err"); }
 });
 
@@ -3396,11 +3544,44 @@ $("btnWizAddRepo").addEventListener("click", () => {
   renderWizLists();
 });
 
+function syncWizVaultModeUi() {
+  const mode = $("wizVaultMode")?.value || "local";
+  if ($("wizVaultLocalRow")) $("wizVaultLocalRow").style.display = mode === "local" ? "flex" : "none";
+  if ($("wizVaultGitRow")) $("wizVaultGitRow").style.display = mode === "git" ? "grid" : "none";
+}
+$("wizVaultMode")?.addEventListener("change", syncWizVaultModeUi);
+syncWizVaultModeUi();
+
 $("btnWizAddVault").addEventListener("click", () => {
   const id = $("wizVaultId").value.trim(), path = $("wizVaultPath").value.trim();
   if (!id || !path) { toast("ID et chemin du vault requis", "err"); return; }
   state.wizVaults.push({ id, name: $("wizVaultName").value.trim() || id, path, role: $("wizVaultRole").value.trim() || "docs" });
   $("wizVaultId").value = ""; $("wizVaultName").value = ""; $("wizVaultPath").value = "";
+  renderWizLists();
+});
+
+$("btnWizAddVaultGit")?.addEventListener("click", () => {
+  const id = $("wizVaultId").value.trim();
+  const git_url = ($("wizVaultGitUrl")?.value || "").trim();
+  if (!id || !git_url) { toast("ID et URL Git du vault requis", "err"); return; }
+  const entry = {
+    id,
+    name: $("wizVaultName").value.trim() || id,
+    role: $("wizVaultRole").value.trim() || "docs",
+    git_url
+  };
+  const branch = ($("wizVaultBranch")?.value || "").trim();
+  const token_env = ($("wizVaultTokenEnv")?.value || "").trim();
+  const subdir = ($("wizVaultSubdir")?.value || "").trim();
+  if (branch) entry.branch = branch;
+  if (token_env) entry.token_env = token_env;
+  if (subdir) entry.subdir = subdir;
+  state.wizVaults.push(entry);
+  $("wizVaultId").value = ""; $("wizVaultName").value = "";
+  if ($("wizVaultGitUrl")) $("wizVaultGitUrl").value = "";
+  if ($("wizVaultBranch")) $("wizVaultBranch").value = "";
+  if ($("wizVaultTokenEnv")) $("wizVaultTokenEnv").value = "";
+  if ($("wizVaultSubdir")) $("wizVaultSubdir").value = "";
   renderWizLists();
 });
 
@@ -3430,9 +3611,15 @@ function flushPendingWizardDraftInputs() {
     $("btnWizAddRepo")?.click();
     added.push("dépôt");
   }
-  if ($("wizVaultId")?.value?.trim() && $("wizVaultPath")?.value?.trim()) {
-    $("btnWizAddVault")?.click();
-    added.push("vault");
+  if ($("wizVaultId")?.value?.trim()) {
+    const vmode = $("wizVaultMode")?.value || "local";
+    if (vmode === "git" && $("wizVaultGitUrl")?.value?.trim()) {
+      $("btnWizAddVaultGit")?.click();
+      added.push("vault Git");
+    } else if (vmode === "local" && $("wizVaultPath")?.value?.trim()) {
+      $("btnWizAddVault")?.click();
+      added.push("vault");
+    }
   }
   if ($("wizResId")?.value?.trim() && $("wizResName")?.value?.trim() && $("wizResUrl")?.value?.trim()) {
     $("btnWizAddRes")?.click();
@@ -3464,9 +3651,10 @@ $("btnWizSave").addEventListener("click", async () => {
   try {
     const endpoint = state.wizEditMode ? `/v1/admin/projects/${encodeURIComponent(draft.project_id)}` : "/v1/admin/projects";
     const res = await api(endpoint, { method: state.wizEditMode ? "PUT" : "POST", body: JSON.stringify(draft) });
-    toast(`Projet « ${res.project_id} » enregistré et activé`, "ok");
+    toast(`Projet « ${draft.name || res.project_id} » enregistré et activé`, "ok");
     await loadProjects(res.project_id);
     state.project = res.project_id;
+    persistLastProject(state.project);
     $("projectSelect").value = res.project_id;
     comboboxes.get("projectSelect")?.syncFromSelect();
     connectLiveEvents();
@@ -3650,7 +3838,7 @@ document.addEventListener("click", async e => {
   if (wOverlay) {
     const pid = wOverlay.dataset.wizOverlay;
     api(`/v1/admin/projects/${encodeURIComponent(pid)}/pack/promote-overlay`, { method: "POST" })
-      .then(() => { toast(`Overlay éditable activé pour « ${pid} »`, "ok"); return refreshAll().then(() => loadProjectIntoWizard(pid, false)); })
+      .then(() => { toast(`Overlay éditable activé pour « ${projectDisplayName(pid)} »`, "ok"); return refreshAll().then(() => loadProjectIntoWizard(pid, false)); })
       .catch(err => toast(err.message, "err"));
     return;
   }
@@ -3658,7 +3846,28 @@ document.addEventListener("click", async e => {
   if (wResetOverlay) {
     const pid = wResetOverlay.dataset.wizResetOverlay;
     api(`/v1/admin/projects/${encodeURIComponent(pid)}/pack/overlay`, { method: "DELETE" })
-      .then(() => { toast(`Pack « ${pid} » revenu au montage lecture seule`, "ok"); return refreshAll(); })
+      .then(() => { toast(`Pack « ${projectDisplayName(pid)} » revenu au montage lecture seule`, "ok"); return refreshAll(); })
+      .catch(err => toast(err.message, "err"));
+    return;
+  }
+  const wSetDef = e.target.closest("[data-set-default-project]");
+  if (wSetDef) {
+    const pid = wSetDef.dataset.setDefaultProject;
+    api("/v1/admin/preferences", { method: "PUT", body: JSON.stringify({ default_project_id: pid }) })
+      .then(() => {
+        toast(`Projet par défaut défini sur « ${projectDisplayName(pid)} »`, "ok");
+        return loadProjects(state.project).then(() => renderProjectsManager());
+      })
+      .catch(err => toast(err.message, "err"));
+    return;
+  }
+  const wClearDef = e.target.closest("[data-clear-default-project]");
+  if (wClearDef) {
+    api("/v1/admin/preferences", { method: "PUT", body: JSON.stringify({ default_project_id: null }) })
+      .then(() => {
+        toast("Projet par défaut réinitialisé", "ok");
+        return loadProjects(state.project).then(() => renderProjectsManager());
+      })
       .catch(err => toast(err.message, "err"));
     return;
   }
@@ -3861,7 +4070,7 @@ function renderReindexRepos() {
         <td title="${esc(j.started_at || j.created_at)}">${esc(fmtDateTime(j.started_at || j.created_at))}</td>
         <td title="${esc(j.finished_at || "")}">${j.finished_at ? esc(fmtDateTime(j.finished_at)) : "—"}</td>
         <td><span class="badge ${reindexStatusBadgeClass(j.status)}">${esc(REINDEX_STATUS_LABEL[j.status] || j.status)}</span>${(j.errors || []).length ? ` <span class="meta" title="${esc(j.errors.join("\n"))}">${plural(j.errors.length, "erreur", "erreurs")}</span>` : ""}</td>
-        <td>${esc(REINDEX_TRIGGER_LABEL[j.trigger] || j.trigger)} <span class="meta">${esc(j.actor)}</span></td>
+        <td>${esc(REINDEX_TRIGGER_LABEL[j.trigger] || j.trigger)} <span class="meta" title="${esc(j.actor)}">${esc(formatActorLabel(j.actor))}</span></td>
         <td>${(j.repo_ids || []).length}</td>
         <td>${j.duration_ms != null ? fmtDurationMs(j.duration_ms) : "—"}</td>
       </tr>`).join("")}</tbody></table>` : "Aucun job enregistré.";
@@ -3932,7 +4141,7 @@ function fillReindexSettings(res) {
   const lim = s.limits || {};
   reindexState.settings = s;
   reindexState.canAdmin = Boolean(res.can_admin);
-  $("raProj").textContent = res.project_id;
+  $("raProj").textContent = projectDisplayName(res.project_id);
   $("raSchedEnabled").checked = Boolean(sch.enabled);
   $("raSchedStart").value = sch.window_start || "01:00";
   $("raSchedEnd").value = sch.window_end || "06:00";
@@ -3948,7 +4157,7 @@ function fillReindexSettings(res) {
   $("raExclude").value = (s.exclude_repos || []).join("\n");
   $("raBranches").value = Object.entries(s.branch_overrides || {}).map(([k, v]) => `${k}=${v}`).join("\n");
   $("raIgnore").value = (s.ignore_patterns || []).join("\n");
-  $("raSavedMeta").textContent = res.updated_at ? `Modifié le ${fmtDateTime(res.updated_at)} par ${res.updated_by || "?"}` : "Réglages par défaut.";
+  $("raSavedMeta").textContent = res.updated_at ? `Modifié le ${fmtDateTime(res.updated_at)} par ${res.updated_by ? formatActorLabel(res.updated_by) : "?"}` : "Réglages par défaut.";
   const sel = $("raRepoSelect");
   sel.innerHTML = (res.repos || []).map(r => `<option value="${esc(r.repo_id)}">${esc(r.repo_id)}${r.codegraph_enabled ? "" : " (inactif)"}</option>`).join("");
 }
@@ -4010,7 +4219,7 @@ async function loadReindexAdmin() {
     if (err?.status === 403) {
       // Réglages et profils d'inférence sont réservés au groupe administrateur.
       reindexState.canAdmin = false;
-      $("raProj").textContent = state.project;
+      $("raProj").textContent = projectDisplayName(state.project);
       $("raProfiles").textContent = "Réservé au groupe administrateur.";
       renderReindexControls();
     } else if (!(err instanceof OidcUnauthorizedError)) {

@@ -73,27 +73,217 @@ pub enum PackError {
 }
 
 /// Déclaration d'un vault Obsidian dans `pack.yaml` (`vaults:`).
+///
+/// Un vault peut être :
+/// - **local** (`path:` relatif au pack ou confiné sous `TRIMTAB_VAULT_ROOT`), ou
+/// - **Git natif** (`git_url:` + `branch`/`token_env`/`subdir` optionnels — cloné éphémèrement selon D012,
+///   jeton résolu via `<token_env>_FILE` en priorité selon D010, zéro sidecar `git-sync`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultDef {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     #[serde(default = "default_vault_role")]
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
 }
 
 fn default_vault_role() -> String {
     "docs".to_string()
 }
 
-/// Vault Obsidian résolu et confiné contre le path-traversal (relatif au pack ou sous `TRIMTAB_VAULT_ROOT`).
+/// Vault Obsidian résolu (local confiné anti-path-traversal OU Git natif éphémère D012).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ResolvedVault {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
+}
+
+impl ResolvedVault {
+    pub fn local(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        path: PathBuf,
+        role: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            path,
+            role: role.into(),
+            git_url: None,
+            branch: None,
+            token_env: None,
+            subdir: None,
+        }
+    }
+
+    /// Indique si ce vault est synchronisé nativement depuis un dépôt Git distant (D012).
+    pub const fn is_git(&self) -> bool {
+        self.git_url.is_some()
+    }
+}
+
+/// Valide un nom de variable d'environnement pour `token_env` (D010 : jamais de secret brut).
+fn validate_env_var_name(raw: &str) -> Result<String, PackError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(PackError::InvalidManifest(
+            "token_env ne peut pas être vide".to_string(),
+        ));
+    }
+    let mut chars = trimmed.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !first_ok || !rest_ok {
+        return Err(PackError::InvalidManifest(format!(
+            "token_env invalide '{trimmed}' : utilisez un nom de variable d'environnement [A-Za-z_][A-Za-z0-9_]* (jamais un secret brut, D010)"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Valide un sous-répertoire relatif dans un vault Git (anti-path-traversal).
+fn validate_vault_subdir(raw: &str) -> Result<String, PackError> {
+    let trimmed = raw.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(PackError::InvalidManifest(
+            "subdir de vault Git ne peut pas être vide".to_string(),
+        ));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+        return Err(PackError::InvalidManifest(
+            "subdir de vault Git invalide : caractère de contrôle interdit".to_string(),
+        ));
+    }
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if matches!(
+                    s.as_ref(),
+                    "90-Archives" | "99-Pieces-jointes" | ".obsidian" | ".trash" | ".git"
+                ) {
+                    return Err(PackError::InvalidManifest(format!(
+                        "subdir de vault Git interdit '{trimmed}' : le dossier '{s}' est exclu (D004)"
+                    )));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PackError::InvalidManifest(format!(
+                    "subdir de vault Git invalide '{trimmed}' : chemin relatif confiné requis (sans '..')"
+                )));
+            }
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Valide et résout une déclaration `VaultDef` (locale ou Git natif).
+pub fn resolve_vault_def(pack_dir: &Path, v: &VaultDef) -> Result<ResolvedVault, PackError> {
+    let vid = v.id.trim();
+    if vid.is_empty()
+        || !vid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(PackError::InvalidManifest(format!(
+            "identifiant de vault invalide '{}' : utilisez uniquement [a-zA-Z0-9_-]",
+            v.id
+        )));
+    }
+    let name = if v.name.trim().is_empty() {
+        vid.to_string()
+    } else {
+        v.name.trim().to_string()
+    };
+    let role = if v.role.trim().is_empty() {
+        default_vault_role()
+    } else {
+        v.role.trim().to_string()
+    };
+
+    let git_url_opt = v
+        .git_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let path_trimmed = v.path.trim();
+
+    if let Some(raw_git_url) = git_url_opt {
+        if !path_trimmed.is_empty() {
+            return Err(PackError::InvalidManifest(format!(
+                "vault '{vid}' : déclarez soit 'path' (local), soit 'git_url' (Git natif), pas les deux"
+            )));
+        }
+        let clean_url = crate::forge::validate_git_clone_url(raw_git_url)
+            .map_err(|e| PackError::InvalidManifest(format!("vault '{vid}' : {e}")))?;
+        let branch = match v.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(br) => {
+                if br.starts_with('-') || br.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(PackError::InvalidManifest(format!(
+                        "vault '{vid}' : nom de branche Git invalide '{br}'"
+                    )));
+                }
+                Some(br.to_string())
+            }
+            None => None,
+        };
+        let token_env = match v
+            .token_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(env_name) => Some(validate_env_var_name(env_name)?),
+            None => None,
+        };
+        let subdir = match v.subdir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sub) => Some(validate_vault_subdir(sub)?),
+            None => None,
+        };
+        Ok(ResolvedVault {
+            id: vid.to_string(),
+            name,
+            path: PathBuf::new(),
+            role,
+            git_url: Some(clean_url),
+            branch,
+            token_env,
+            subdir,
+        })
+    } else {
+        if path_trimmed.is_empty() {
+            return Err(PackError::InvalidManifest(format!(
+                "vault '{vid}' : renseignez un chemin local 'path' ou une URL 'git_url'"
+            )));
+        }
+        let resolved_path = resolve_safe_vault_dir(pack_dir, path_trimmed)?;
+        Ok(ResolvedVault::local(vid, name, resolved_path, role))
+    }
 }
 
 /// Manifeste d'un pack déclaratif scopé par projet (D011).
@@ -429,67 +619,45 @@ impl LoadedPack {
         let mut vaults = Vec::with_capacity(manifest.vaults.len().max(1));
         let mut seen_vault_ids = BTreeSet::new();
         for v in &manifest.vaults {
-            let vid = v.id.trim();
-            if vid.is_empty()
-                || !vid
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+            let resolved = resolve_vault_def(dir, v)?;
+            if !seen_vault_ids.insert(resolved.id.clone()) {
                 return Err(PackError::InvalidManifest(format!(
-                    "identifiant de vault invalide '{}' : utilisez uniquement [a-zA-Z0-9_-]",
-                    v.id
+                    "identifiant de vault dupliqué : '{}'",
+                    resolved.id
                 )));
             }
-            if !seen_vault_ids.insert(vid.to_string()) {
-                return Err(PackError::InvalidManifest(format!(
-                    "identifiant de vault dupliqué : '{vid}'"
-                )));
-            }
-            let resolved_path = resolve_safe_vault_dir(dir, &v.path)?;
-            let name = if v.name.trim().is_empty() {
-                vid.to_string()
-            } else {
-                v.name.trim().to_string()
-            };
-            let role = if v.role.trim().is_empty() {
-                default_vault_role()
-            } else {
-                v.role.trim().to_string()
-            };
-            vaults.push(ResolvedVault {
-                id: vid.to_string(),
-                name,
-                path: resolved_path,
-                role,
-            });
+            vaults.push(resolved);
         }
 
         // Rétrocompatibilité : si `vault_dir` est défini et qu'aucun vault nommé n'est listé,
         // on expose un vault par défaut `id: "default"`. Si `vaults:` est défini sans `vault_dir`,
-        // on conserve le premier vault comme `vault_dir` par défaut.
+        // on conserve le premier vault local comme `vault_dir` par défaut.
         if vaults.is_empty() {
             if let Some(ref p) = legacy_vault_dir {
-                vaults.push(ResolvedVault {
-                    id: "default".to_string(),
-                    name: "Vault principal".to_string(),
-                    path: p.clone(),
-                    role: default_vault_role(),
-                });
+                vaults.push(ResolvedVault::local(
+                    "default",
+                    "Vault principal",
+                    p.clone(),
+                    default_vault_role(),
+                ));
             }
         } else if let Some(ref p) = legacy_vault_dir {
-            if !vaults.iter().any(|v| v.path == *p) && !seen_vault_ids.contains("default") {
+            if !vaults.iter().any(|v| !v.is_git() && v.path == *p)
+                && !seen_vault_ids.contains("default")
+            {
                 vaults.insert(
                     0,
-                    ResolvedVault {
-                        id: "default".to_string(),
-                        name: "Vault principal".to_string(),
-                        path: p.clone(),
-                        role: default_vault_role(),
-                    },
+                    ResolvedVault::local(
+                        "default",
+                        "Vault principal",
+                        p.clone(),
+                        default_vault_role(),
+                    ),
                 );
             }
         }
-        let vault_dir = legacy_vault_dir.or_else(|| vaults.first().map(|v| v.path.clone()));
+        let vault_dir = legacy_vault_dir
+            .or_else(|| vaults.iter().find(|v| !v.is_git()).map(|v| v.path.clone()));
 
         let protocol = match &manifest.files.protocols {
             Some(rel) => Some(ProtocolSpec::load_from_file(&resolve_safe_pack_file(
@@ -773,6 +941,11 @@ pub fn update_single_pack_file(
         return Err(PackError::InvalidManifest(format!(
             "fichier de pack non autorisé : '{file_name}' (autorisés : {})",
             ALLOWED_PACK_FILES.join(", ")
+        )));
+    }
+    if let Some(reason) = writer::detect_inline_yaml_secret(content) {
+        return Err(PackError::InvalidManifest(format!(
+            "secret en clair détecté dans '{file_name}' (D010) : {reason}"
         )));
     }
 

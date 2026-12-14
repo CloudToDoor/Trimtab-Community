@@ -18,6 +18,7 @@ const MIGRATION_0004: &str = include_str!("../../migrations/0004_exec_runs.sql")
 const MIGRATION_0005: &str = include_str!("../../migrations/0005_licensing_reports.sql");
 const MIGRATION_0006: &str = include_str!("../../migrations/0006_reindex_jobs.sql");
 const MIGRATION_0007: &str = include_str!("../../migrations/0007_v1_10_lifecycle.sql");
+const MIGRATION_0008: &str = include_str!("../../migrations/0008_v1_12_vault_git_cache.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -238,6 +239,8 @@ impl Database {
             "trimtab_reports",
             "reindex_jobs",
             "reindex_settings",
+            "vault_sync_state",
+            "vault_notes_cache",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -526,6 +529,63 @@ impl Database {
         }
     }
 
+    /// Lit un réglage global d'instance sans jamais attendre le verrou d'écriture SQLite
+    /// (connexion de sonde lecture seule, pour `/healthz` — V1.9.0).
+    pub fn get_instance_setting_nonblocking(
+        &self,
+        key: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.read_without_waiting(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT value FROM instance_settings WHERE key = ?1")?;
+            let mut rows = stmt.query([key])?;
+            if let Some(row) = rows.next()? {
+                Ok(Some(row.get(0)?))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    /// Lit un réglage global d'instance dans `instance_settings`.
+    pub fn get_instance_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare_cached("SELECT value FROM instance_settings WHERE key = ?1")?;
+        let mut rows = stmt.query([key])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(row.get(0)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Enregistre ou met à jour un réglage global d'instance dans `instance_settings`.
+    pub fn set_instance_setting(
+        &self,
+        key: &str,
+        value: &str,
+        updated_by: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO instance_settings (key, value, updated_by, updated_at)
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_by = excluded.updated_by,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+            params![key, value, updated_by],
+        )?;
+        Ok(())
+    }
+
+    /// Supprime un réglage global d'instance de `instance_settings`.
+    pub fn delete_instance_setting(&self, key: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute("DELETE FROM instance_settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub(crate) fn with_conn<T, E>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, E>,
@@ -626,6 +686,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0005_licensing_reports", MIGRATION_0005, false),
         ("0006_reindex_jobs", MIGRATION_0006, false),
         ("0007_v1_10_lifecycle", MIGRATION_0007, true),
+        ("0008_v1_12_vault_git_cache", MIGRATION_0008, false),
     ];
     for &(version, sql, needs_fk_off) in migrations {
         let exists: i64 = conn.query_row(
@@ -808,6 +869,7 @@ mod tests {
                 "0005_licensing_reports".to_string(),
                 "0006_reindex_jobs".to_string(),
                 "0007_v1_10_lifecycle".to_string(),
+                "0008_v1_12_vault_git_cache".to_string(),
             ]
         );
     }
