@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.12.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.12.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.13.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.13.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
@@ -98,6 +98,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | **9. Déploiements from scratch durcis (V1.10.0)** | Trois chemins prêts à l'emploi et rejoués en CI ([`deploy/`](deploy/README.md)) : Docker Compose local sans compilation, rôle Ansible distant (HTTPS Caddy optionnel + sauvegarde systemd) et chart Helm Kubernetes (PSA `restricted`, NetworkPolicies), avec image `ghcr.io` (SBOM + provenance) et chart OCI. |
 | **10. Sobriété MCP, cycle de vie étendu, packs à chaud & onboarding (V1.11.0 / V1.11.1)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP`, `trimtab reload-packs`, et **kit complet d'onboarding projet** (Bootstrap v2 Tour 0, pré-prompt IA, scripts Bash/PowerShell `--git-dir` hors cloud + Compose `git-sync` distant, prompt **Check Total / Preflight**). |
 | **11. Vault Git natif, `trimtab init --remote`, annotations MCP & ergonomie (V1.12.0)** | **Vaults Obsidian Git natifs** dans `pack.yaml` (`vaults[].git_url`, `branch`, `token_env` via `*_FILE`, `subdir`, clones éphémères `EphemeralWorkspace` + cache SQLite WAL `<1 ms`, `refresh=true`, indexation Qdrant sans sidecar `git-sync`), **CLI `trimtab init --remote <url>`** (bootstrap dépôt code, vault `--git-dir` hors cloud, pack YAML et scripts sync), **`ToolAnnotations` MCP explicites sur les 48 outils**, **projet par défaut configurable** + noms humains lisibles + écran de connexion épuré, et **résolution automatique du nœud racine** dans `design_screenshot`. |
+| **12. Compagnon local `trimtab-sync` (V1.13.0, D022)** | **1 seul binaire léger Rust (`trimtab-sync`)** remplaçant toutes les tâches planifiées Windows en usage Trimtab déporté : icône **System Tray Windows** + 1 seule entrée au démarrage de session, **UI Web locale Apple HIG** (`127.0.0.1:7421`, 0 CDN, temps réel SSE, défense CSRF/Host/Origin), gestion unifiée des **Vaults Obsidian (`--git-dir` hors cloud) et dépôts Git code** (*file watcher* debouncé + intervalle réglable + zéro force-push D013), **migration 1-clic** des anciennes tâches `TrimtabVaultSync-*`, et notification `?refresh=true` vers le serveur Trimtab distant. Binaires `.exe` Windows et Linux publiés dans les GitHub Releases. |
 
 ---
 

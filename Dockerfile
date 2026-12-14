@@ -23,6 +23,7 @@ ENV CARGO_TERM_COLOR=always
 FROM dev AS builder
 ARG CARGO_FEATURES
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY migrations ./migrations
 COPY packs ./packs
 COPY templates ./templates

@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sync-token" content="__TRIMTAB_SYNC_TOKEN__">
+  <title>Trimtab Sync — Compagnon local</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18"/><path d="M12 7l6 5-6 5"/><path d="M6 10v4"/>
+          </svg>
+        </span>
+        <div>
+          <div class="brand-title">Trimtab <span class="grad">Sync</span></div>
+          <div class="brand-sub" id="metaSub">Compagnon local • Vaults Obsidian &amp; Dépôts Git</div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <span class="live-pill" id="liveBadge" title="Flux temps réel SSE">
+          <span class="dot"></span>
+          <span id="liveLabel">Connexion…</span>
+        </span>
+        <button type="button" class="btn ghost" id="btnGlobalPause">Mettre en pause</button>
+        <button type="button" class="btn primary" id="btnSyncAll">Tout synchroniser</button>
+        <button type="button" class="btn icon" id="btnTheme" title="Changer de thème" aria-label="Changer de thème">◐</button>
+      </div>
+    </header>
+
+    <nav class="tabs" id="mainTabs" role="tablist">
+      <button type="button" class="tab active" data-tab="dashboard">Tableau de bord <span class="pill" id="tabTargetsCount">0</span></button>
+      <button type="button" class="tab" data-tab="editor">Ajouter / Régler</button>
+      <button type="button" class="tab" data-tab="windows">Tâches Windows <span class="pill warn" id="tabWinCount" hidden>0</span></button>
+      <button type="button" class="tab" data-tab="remote">Journal &amp; Trimtab distant</button>
+    </nav>
+
+    <main class="content">
+      <!-- 1. TABLEAU DE BORD -->
+      <section class="view active" id="view-dashboard">
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="section-head">
+          <div>
+            <h2>Vaults Obsidian &amp; Dépôts surveillés</h2>
+            <p class="muted">Chaque cible dispose de son verrou anti-collision, de sa détection de changements et du garde-fou anti-force-push (D013).</p>
+          </div>
+          <div class="row">
+            <select id="filterKind" aria-label="Filtrer par type">
+              <option value="all">Tous les types</option>
+              <option value="vault">Vaults Obsidian</option>
+              <option value="repo">Dépôts Git code</option>
+            </select>
+            <button type="button" class="btn gold" id="btnQuickAdd">+ Ajouter une cible</button>
+          </div>
+        </div>
+
+        <div class="cards-grid" id="targetsGrid"></div>
+      </section>
+
+      <!-- 2. AJOUTER / RÉGLER UNE CIBLE -->
+      <section class="view" id="view-editor">
+        <div class="panel">
+          <div class="section-head">
+            <div>
+              <h2 id="editorTitle">Nouvelle cible de synchronisation</h2>
+              <p class="muted">Pour un Vault Obsidian dans Google Drive / OneDrive, placez toujours le dossier <code>--git-dir</code> en dehors du dossier synchronisé dans le cloud.</p>
+            </div>
+            <button type="button" class="btn ghost" id="btnResetForm">Réinitialiser</button>
+          </div>
+
+          <form id="targetForm" class="form-grid">
+            <label>
+              <span>Type de cible</span>
+              <select id="fKind">
+                <option value="vault">Vault Obsidian (--git-dir hors cloud)</option>
+                <option value="repo">Dépôt Git code</option>
+              </select>
+            </label>
+            <label>
+              <span>Identifiant unique</span>
+              <input id="fId" required placeholder="ex. vault-trimtab ou repo-api">
+            </label>
+            <label>
+              <span>Nom affiché</span>
+              <input id="fName" required placeholder="ex. Vault Obsidian Trimtab">
+            </label>
+            <label>
+              <span>Mode de synchronisation</span>
+              <select id="fMode">
+                <option value="auto_commit_push">Vault : commit horodaté + push automatique (zéro force-push)</option>
+                <option value="monitor_only">Surveillance seule (fetch + statut dirty / ahead / behind)</option>
+                <option value="fetch_only">Fetch périodique uniquement</option>
+                <option value="pull_ff_only">Fetch + pull fast-forward (si working tree propre)</option>
+              </select>
+            </label>
+
+            <label class="span-2">
+              <span>Dossier de travail local (<code>--work-tree</code>)</span>
+              <input id="fWorkTree" required placeholder="ex. C:\Users\Thibaut\Mon Drive\Trimtab Obsidian ou D:\Projet\Trimtab">
+            </label>
+
+            <label class="span-2" id="fGitDirWrap">
+              <span>Dossier Git séparé hors cloud (<code>--git-dir</code>, obligatoire pour un Vault)</span>
+              <input id="fGitDir" placeholder="ex. C:\Users\Thibaut\.trimtab-vault-git\trimtab.git">
+            </label>
+
+            <label>
+              <span>Remote Git</span>
+              <input id="fRemote" value="origin" required>
+            </label>
+            <label>
+              <span>Branche suivie</span>
+              <input id="fBranch" value="main" required>
+            </label>
+
+            <label>
+              <span>Intervalle périodique (secondes, 30..86400)</span>
+              <input id="fInterval" type="number" min="30" max="86400" value="600" required>
+            </label>
+            <label>
+              <span>Debounce détection fichiers (secondes, 3..600)</span>
+              <input id="fDebounce" type="number" min="3" max="600" value="15" required>
+            </label>
+
+            <label>
+              <span>Serveur Trimtab déporté (optionnel)</span>
+              <select id="fRemoteServer">
+                <option value="">— Aucun —</option>
+              </select>
+            </label>
+            <label>
+              <span>Projet Trimtab distant (<code>project_id</code>, optionnel)</span>
+              <input id="fProjectId" placeholder="ex. trimtab">
+            </label>
+
+            <label>
+              <span>ID du Vault dans le pack Trimtab (optionnel)</span>
+              <input id="fVaultId" placeholder="ex. principal (laisser vide = tous)">
+            </label>
+
+            <div class="checks span-2">
+              <label class="check-row">
+                <input type="checkbox" id="fWatchFs" checked>
+                <span><strong>File watcher actif</strong> — synchroniser automatiquement après modification de fichiers (sans attendre l'intervalle)</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="fNotifyRefresh" checked>
+                <span><strong>Notifier le Trimtab déporté</strong> (<code>?refresh=true</code>) dès qu'un vault est poussé</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="fPaused">
+                <span>Mettre cette cible en pause</span>
+              </label>
+            </div>
+
+            <div class="form-actions span-2">
+              <button type="submit" class="btn primary">Enregistrer la cible</button>
+              <button type="button" class="btn ghost" id="btnCancelEdit">Annuler</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- 3. TÂCHES PLANIFIÉES WINDOWS & DÉMARRAGE -->
+      <section class="view" id="view-windows">
+        <div class="panel">
+          <div class="section-head">
+            <div>
+              <h2>Démarrage automatique unique avec Windows</h2>
+              <p class="muted">Remplace toutes les tâches planifiées par projet par une seule entrée d'ouverture de session (<code>TrimtabSyncCompanion</code>) lançant l'icône en barre des tâches.</p>
+            </div>
+            <button type="button" class="btn primary" id="btnToggleAutostart">Chargement…</button>
+          </div>
+          <div class="notice" id="autostartDetail">Vérification de l'état…</div>
+        </div>
+
+        <div class="panel">
+          <div class="section-head">
+            <div>
+              <h2>Anciennes tâches planifiées Windows détectées</h2>
+              <p class="muted">Importez vos tâches <code>TrimtabVaultSync-*</code> dans <strong>Trimtab Sync</strong>, puis désactivez ou supprimez les anciennes entrées en toute sécurité.</p>
+            </div>
+            <button type="button" class="btn ghost" id="btnRefreshWinTasks">↻ Analyser le Planificateur</button>
+          </div>
+          <div id="winTasksList" class="stack"></div>
+        </div>
+      </section>
+
+      <!-- 4. JOURNAL & SERVEUR TRIMTAB DISTANT -->
+      <section class="view" id="view-remote">
+        <div class="two-col">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Serveurs Trimtab déportés</h2>
+                <p class="muted">Raccordez votre instance distante pour découvrir les projets et déclencher le rafraîchissement instantané des vaults Git (<code>?refresh=true</code>). Zéro secret stocké en clair (D010).</p>
+              </div>
+            </div>
+
+            <form id="remoteForm" class="form-grid">
+              <label>
+                <span>Identifiant</span>
+                <input id="rId" required placeholder="ex. prod">
+              </label>
+              <label>
+                <span>Nom</span>
+                <input id="rName" required placeholder="ex. Trimtab Serveur">
+              </label>
+              <label class="span-2">
+                <span>URL Trimtab (<code>https://...</code>)</span>
+                <input id="rUrl" required placeholder="https://trimtab.exemple.tld">
+              </label>
+              <label class="span-2">
+                <span>Variable d'environnement jeton (optionnel, <code>*_FILE</code> prioritaire)</span>
+                <input id="rTokenEnv" placeholder="ex. TRIMTAB_SYNC_TOKEN (jamais un jeton brut)">
+              </label>
+              <div class="form-actions span-2">
+                <button type="submit" class="btn primary">Enregistrer le serveur</button>
+              </div>
+            </form>
+
+            <div id="remotesList" class="stack" style="margin-top:16px"></div>
+          </div>
+
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Historique des synchronisations</h2>
+                <p class="muted" id="historyMeta">200 derniers événements locaux</p>
+              </div>
+            </div>
+            <div id="historyList" class="history-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="logModal" class="modal">
+    <div class="modal-head">
+      <h3 id="logModalTitle">Détails</h3>
+      <button type="button" class="btn icon" id="btnCloseModal" aria-label="Fermer">✕</button>
+    </div>
+    <div id="logModalBody" class="modal-body"></div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
