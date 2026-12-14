@@ -335,7 +335,7 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (46 outils agents IA)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (48 outils agents IA, annotés `ToolAnnotations`)** : `http://127.0.0.1:7420/mcp`
 
 Au premier lancement, l'interface affiche l'accueil en 4 étapes (édition, conditions d'usage, rapport automatique). Un humain l'accepte une fois ; il se relit ensuite depuis la vue **Licence & confiance**.
 

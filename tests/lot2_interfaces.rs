@@ -392,15 +392,49 @@ async fn mcp_http_initialize_list_and_call_tools() {
     .await
     .expect("mcp tools");
     assert_eq!(status, StatusCode::OK);
-    let tool_names: Vec<&str> = tools["result"]["tools"]
-        .as_array()
-        .expect("array")
+    let tools_array = tools["result"]["tools"].as_array().expect("array");
+    let tool_names: Vec<&str> = tools_array
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(tool_names.contains(&"get_task_context"));
     assert!(tool_names.contains(&"push_urgent_task"));
     assert!(!tool_names.contains(&"resolve_wait"));
+
+    for tool in tools_array {
+        let name = tool["name"].as_str().expect("nom outil");
+        let ann = tool["annotations"]
+            .as_object()
+            .unwrap_or_else(|| panic!("outil '{name}' sans annotations MCP"));
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                ann.get(hint).and_then(|v| v.as_bool()).is_some(),
+                "outil '{name}' : hint '{hint}' absent ou non booléen"
+            );
+        }
+    }
+    let list_projects_tool = tools_array
+        .iter()
+        .find(|t| t["name"] == "list_projects")
+        .expect("list_projects présent");
+    assert_eq!(list_projects_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(list_projects_tool["annotations"]["destructiveHint"], false);
+    assert_eq!(list_projects_tool["annotations"]["idempotentHint"], true);
+    assert_eq!(list_projects_tool["annotations"]["openWorldHint"], false);
+
+    let exec_run_tool = tools_array
+        .iter()
+        .find(|t| t["name"] == "exec_run")
+        .expect("exec_run présent");
+    assert_eq!(exec_run_tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(exec_run_tool["annotations"]["destructiveHint"], true);
+    assert_eq!(exec_run_tool["annotations"]["idempotentHint"], false);
+    assert_eq!(exec_run_tool["annotations"]["openWorldHint"], true);
 
     let (status, created_resp) = send_json(
         &app,

@@ -1239,11 +1239,23 @@ pub fn tools_catalog() -> Value {
         {
             "name": "list_projects",
             "description": "Liste les projets configurés dans cette instance Trimtab.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "get_task_context",
             "description": "Retourne le paquet JSON Just-In-Time (règles actives du pack, portes suivantes, attentes bloquantes, contexte code/vault filtré selon profil et domaines).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id"],
@@ -1258,6 +1270,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "list_tasks",
             "description": "Liste les tâches d'un projet en mode résumé compact par défaut (sans description, avec open_waits_count). Passer detail='full' ou include_description=true pour les descriptions complètes.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1273,6 +1291,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "create_task",
             "description": "Crée une tâche dans l'état initial triage.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "title"],
@@ -1289,6 +1313,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "claim_task",
             "description": "Revendique une tâche pour une session agent avec verrou optimiste. Utiliser takeover=true + takeover_reason pour reprendre proprement et avec audit une tâche détenue par une session morte.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version"],
@@ -1305,6 +1335,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "release_task",
             "description": "Libère la propriété owner_session d'une tâche détenue par la session appelante.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version"],
@@ -1319,6 +1355,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "cancel_task",
             "description": "Annule proprement une tâche ou la marque comme doublon (état terminal 'annulee') sans exiger de portes techniques. Un motif est obligatoire ; un agent reste bloqué si une attente bloquante humaine est ouverte (D010).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version", "reason"],
@@ -1336,6 +1378,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "amend_task",
             "description": "Amende une tâche active (tous champs soumis au même contrôle d'ownership et verrou optimiste).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version"],
@@ -1356,6 +1404,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "push_urgent_task",
             "description": "Suspend la tâche parent avec instantané de reprise et crée une tâche urgente liée.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "parent_task_id", "parent_expected_version", "urgent_title"],
@@ -1372,6 +1426,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "record_evidence",
             "description": "Enregistre une preuve vérifiée sur une porte du protocole.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "gate_id", "kind", "status"],
@@ -1389,6 +1449,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "transition_task",
             "description": "Fait évoluer l'état d'une tâche si toutes les portes et attentes sont satisfaites.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "expected_version", "target_state"],
@@ -1405,6 +1471,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "open_wait",
             "description": "Ouvre une attente utilisateur bloquante ou informative (seul un humain peut résoudre une attente bloquante).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "kind", "prompt"],
@@ -1421,6 +1493,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "reject_wait",
             "description": "Refuse une attente utilisateur (statut 'rejected') avec motif. Rôle human strictement requis si blocking=true (D010).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "wait_id", "reason"],
@@ -1434,6 +1512,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "list_open_waits",
             "description": "Liste les attentes utilisateur d'un projet (ouvertes par défaut ; passer status='rejected'|'resolved'|'cancelled'|'all' pour l'historique).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1447,6 +1531,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "capture_inbox",
             "description": "Capture rapidement une demande annexe dans l'Inbox sans dériver de la tâche active.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "title"],
@@ -1460,6 +1550,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "list_inbox",
             "description": "Liste les éléments de l'Inbox d'un projet.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1467,10 +1563,32 @@ pub fn tools_catalog() -> Value {
                     "project_id": { "type": "string" }
                 }
             }
-        },
+        }
+    ]);
+    for extra in [
+        knowledge_tools_catalog(),
+        design_tools_catalog(),
+        exec_tools_catalog(),
+        report_tools_catalog(),
+    ] {
+        if let (Value::Array(base_arr), Value::Array(extra_arr)) = (&mut base, extra) {
+            base_arr.extend(extra_arr);
+        }
+    }
+    base
+}
+
+fn knowledge_tools_catalog() -> Value {
+    json!([
         {
             "name": "graph_reindex",
             "description": "Lance en tâche de fond la ré-indexation du graphe AST (et des vecteurs) d'un dépôt déclaré dans repos.yaml (`repo_id`) ou de tous les dépôts activés (`all: true`). Répond tout de suite avec un job_id ; suivre avec graph_reindex_status.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1488,6 +1606,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_reindex_status",
             "description": "Avancement d'un job de réindexation : statut, phase et fichiers traités par dépôt, durée, temps restant estimé, erreurs (`detailed: true` ajoute les rapports).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["job_id"],
@@ -1500,6 +1624,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_reindex_cancel",
             "description": "Demande l'annulation d'un job de réindexation actif (auteur du job ou administrateur) ; effective au prochain lot.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["job_id"],
@@ -1511,6 +1641,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_search",
             "description": "Recherche des symboles dans le graphe de code managé par Trimtab (filtrable par repo_id, language et path_prefix).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "query"],
@@ -1527,6 +1663,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_semantic_search",
             "description": "Recherche sémantique vectorielle (Qdrant) sur les symboles du graphe de code avec filtres repo_id/language/path_prefix et repli SQLite si embeddings off.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "query"],
@@ -1543,6 +1685,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_symbol",
             "description": "Retourne la définition exacte d'un symbole dans le graphe de code.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "name"],
@@ -1556,6 +1704,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_callers",
             "description": "Liste les appelants et tests liés à un symbole.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "symbol"],
@@ -1568,6 +1722,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_callees",
             "description": "Liste les symboles appelés par un symbole donné.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "symbol"],
@@ -1580,6 +1740,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "graph_impact",
             "description": "Analyse d'impact multi-sauts sur un fichier ou symbole (dépendants et tests à relancer).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "target"],
@@ -1593,6 +1759,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "memory_search",
             "description": "Recherche hybride Qdrant (vault Obsidian + code) complétée par le graphe SQLite.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "query"],
@@ -1606,6 +1778,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "vault_list",
             "description": "Liste les vaults Obsidian déclarés d'un projet et l'arborescence de leurs notes Markdown (filtrable par vault_id et prefix).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1620,6 +1798,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "vault_read",
             "description": "Lit en toute sécurité une note Markdown d'un vault Obsidian déclaré (anti-path-traversal).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "path"],
@@ -1634,6 +1818,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "advisor_review",
             "description": "Sollicite le conseiller cognitif en lecture seule (advisory_only: true, aucun droit de bypass).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1647,6 +1837,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "resources_list",
             "description": "Liste le catalogue de ressources techniques approuvées ou suivies d'un projet (resources.yaml).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1662,6 +1858,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "resources_search",
             "description": "Recherche dans le catalogue de ressources approuvées d'un projet (état de l'art, tags, pourquoi).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "query"],
@@ -1678,6 +1880,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "radar_list",
             "description": "Liste les fiches de veille technologique Tech Radar (advisory_only: true).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1691,6 +1899,12 @@ pub fn tools_catalog() -> Value {
         {
             "name": "radar_scan",
             "description": "Déclenche un scan Tech Radar (releases suivies + découverte émergente, advisory_only: true, rôle human requis).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -1703,19 +1917,7 @@ pub fn tools_catalog() -> Value {
                 }
             }
         }
-    ]);
-    if let (Value::Array(base_arr), Value::Array(design_arr)) = (&mut base, design_tools_catalog())
-    {
-        base_arr.extend(design_arr);
-    }
-    if let (Value::Array(base_arr), Value::Array(exec_arr)) = (&mut base, exec_tools_catalog()) {
-        base_arr.extend(exec_arr);
-    }
-    if let (Value::Array(base_arr), Value::Array(report_arr)) = (&mut base, report_tools_catalog())
-    {
-        base_arr.extend(report_arr);
-    }
-    base
+    ])
 }
 
 /// Refuse un outil dont le module n'est pas couvert par la licence (feature flag `module.*`).
@@ -1785,6 +1987,12 @@ fn report_tools_catalog() -> Value {
         {
             "name": "report_trimtab_issue",
             "description": "Signale un bug (kind=bug) ou une faille de sécurité (kind=security) dans Trimtab LUI-MÊME, jamais dans le projet suivi. Trimtab audite (secrets, adresses IP, hôtes, e-mails et comptes masqués), vérifie (reproduction, version en service, anti-doublon, quota) et documente le rapport. La réponse porte soit publish (écris publish.input_json dans publish.input_file, lance publish.gh_command, puis confirm_trimtab_report), soit auto_published=true si l'instance a publié avec le jeton GitHub de l'utilisateur. Un bug va en issue publique ; une faille, ou un bug dont le texte évoque une faille, va en GitHub Security Advisory PRIVÉ. Obligatoire en édition personnelle.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["kind", "title", "component", "steps_to_reproduce", "actual"],
@@ -1809,6 +2017,12 @@ fn report_tools_catalog() -> Value {
         {
             "name": "confirm_trimtab_report",
             "description": "Enregistre l'URL GitHub d'un rapport vérifié que tu viens de publier (issue du dépôt Trimtab pour un bug, advisory privé GHSA pour une faille ; toute autre URL est refusée). Réservé à l'auteur du rapport et aux administrateurs.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["report_id", "url"],
@@ -1821,6 +2035,12 @@ fn report_tools_catalog() -> Value {
         {
             "name": "list_trimtab_reports",
             "description": "Liste les rapports automatiques sur Trimtab (statut, empreinte, URL publiée) et indique si le rapport est actif sur l'instance. Avec report_id, renvoie le rapport complet et ses instructions de publication s'il reste à publier. Le contenu d'un signalement de sécurité est réservé à son auteur et aux administrateurs.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1959,6 +2179,12 @@ fn exec_tools_catalog() -> Value {
         {
             "name": "exec_run",
             "description": "Exécute une commande sur une cible distante déclarée dans exec.yaml (Zero Trust). Exécution directe uniquement pour la classe read_only (liée à une task_id active détenue par la session). Toute mutation (write) ou élévation become (sudo) crée une demande pending_approval et ouvre une user_wait bloquante exigeant une validation humaine explicite.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "task_id", "target_id", "command", "reason"],
@@ -1978,6 +2204,12 @@ fn exec_tools_catalog() -> Value {
         {
             "name": "exec_status",
             "description": "Retourne l'état courant et les sorties stdout/stderr redactées d'une exécution distante par run_id.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "run_id"],
@@ -1990,6 +2222,12 @@ fn exec_tools_catalog() -> Value {
         {
             "name": "exec_list",
             "description": "Liste de façon bornée l'historique audité des exécutions distantes d'un projet.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2012,6 +2250,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_status",
             "description": "État du studio de design local-first OpenPencil (disabled/unreachable/live/headless), version, endpoint/binaire et nombre de .op détectés.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2023,6 +2267,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_list_files",
             "description": "Liste de façon bornée les fichiers .op (et optionnellement .fig) dans les workspace_roots confinées du projet.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2037,6 +2287,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_inspect",
             "description": "Inspecte pages, arbre de nœuds et variables/tokens d'un fichier .op confiné ou du canvas OpenPencil live.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2053,6 +2309,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_screenshot",
             "description": "Génère un rendu visuel OpenPencil (PNG/JPEG/WebP/PDF) d'une page ou d'un nœud, avec enregistrement automatique optionnel via record_evidence si task_id est fourni.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2072,6 +2334,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_apply",
             "description": "Applique un lot transactionnel batch_design (operations DSL, script JS ou nodes_json) sur un .op ou le canvas live (bloqué si read_only=true).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2093,6 +2361,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_lint",
             "description": "Exécute le linter design OpenPencil (lint_document) sur le document ou un nœud ciblé.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2106,6 +2380,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_export_code",
             "description": "Exporte un écran/composant vers la stack cible via codegen_export (react-tailwind, react, vue, svelte, html, flutter, swiftui, compose, react-native, css-variables).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id"],
@@ -2125,6 +2405,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_import_figma",
             "description": "Convertit un fichier .fig local confiné vers un .op Git-friendly via `op import:figma` (bloqué si read_only=true).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "fig_path"],
@@ -2141,6 +2427,12 @@ fn design_tools_catalog() -> Value {
         {
             "name": "design_call_raw",
             "description": "Échappatoire contrôlée vers un outil op-mcp spécifique (gardée par allowlist/denylist et mode read_only).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "tool"],
@@ -2153,4 +2445,71 @@ fn design_tools_catalog() -> Value {
             }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tools_catalog;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_mcp_tool_declares_all_four_boolean_annotations_consistently() {
+        let catalog = tools_catalog();
+        let tools = catalog.as_array().expect("catalogue MCP en tableau JSON");
+        assert!(!tools.is_empty(), "le catalogue MCP ne doit pas être vide");
+
+        let mut seen = HashSet::with_capacity(tools.len());
+        for tool in tools {
+            let name = tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .expect("chaque outil MCP doit déclarer un nom");
+            assert!(seen.insert(name), "outil MCP en doublon : '{name}'");
+
+            let annotations = tool
+                .get("annotations")
+                .and_then(|v| v.as_object())
+                .unwrap_or_else(|| panic!("outil MCP '{name}' sans objet 'annotations'"));
+
+            assert_eq!(
+                annotations.len(),
+                4,
+                "outil MCP '{name}' doit déclarer exactement les 4 hints standards"
+            );
+
+            let read_only = annotations
+                .get("readOnlyHint")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| panic!("outil '{name}' : readOnlyHint manquant ou non booléen"));
+            let destructive = annotations
+                .get("destructiveHint")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| {
+                    panic!("outil '{name}' : destructiveHint manquant ou non booléen")
+                });
+            let idempotent = annotations
+                .get("idempotentHint")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| {
+                    panic!("outil '{name}' : idempotentHint manquant ou non booléen")
+                });
+            let _open_world = annotations
+                .get("openWorldHint")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| {
+                    panic!("outil '{name}' : openWorldHint manquant ou non booléen")
+                });
+
+            if read_only {
+                assert!(
+                    !destructive,
+                    "outil '{name}' : readOnlyHint=true est incompatible avec destructiveHint=true"
+                );
+                assert!(
+                    idempotent,
+                    "outil '{name}' : readOnlyHint=true doit déclarer idempotentHint=true"
+                );
+            }
+        }
+    }
 }

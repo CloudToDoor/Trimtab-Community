@@ -2,6 +2,11 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [Non publié]
+
+### Ajouté
+- **Annotations MCP `ToolAnnotations` explicites sur les 48 outils (`src/mcp/mod.rs`)** : chaque outil exposé par `tools/list` (protocole `2025-03-26`) déclare désormais explicitement les 4 booléens standards (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) alignés sur le comportement réel de son handler, verrouillés par tests unitaires et HTTP (`tests/lot2_interfaces.rs`).
+
 ## [1.11.1] — 2026-12-14
 
 ### Ajouté
