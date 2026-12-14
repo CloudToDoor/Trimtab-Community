@@ -47,6 +47,9 @@ pub struct ReindexBody {
     pub branch: Option<String>,
     #[serde(default)]
     pub auth_token_env: Option<String>,
+    /// Si `true`, contourne le pré-contrôle HEAD (`git ls-remote`) et force le recalcul complet.
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,6 +179,7 @@ pub async fn reindex_repo(
             branch: body.branch,
             auth_token_env: body.auth_token_env,
             trigger: JobTrigger::from_actor(&actor),
+            force: body.force,
         },
         body.wait,
         body.wait_timeout_secs,

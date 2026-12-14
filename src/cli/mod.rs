@@ -206,6 +206,17 @@ pub enum Command {
     Backup(BackupArgs),
     /// Restaure atomiquement une sauvegarde Trimtab (dossier bundle, fichier JSON ou base SQLite).
     Restore(RestoreArgs),
+    /// Recharge à chaud les packs YAML d'une instance Trimtab active via son API HTTP (D021, A8=a).
+    ReloadPacks {
+        #[arg(long, default_value = "http://127.0.0.1:7420")]
+        api_url: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, env = "TRIMTAB_AUTH_TOKEN")]
+        token: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -279,7 +290,11 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Backup(args) => handle_backup_cmd(&config, args),
         Command::Restore(args) => handle_restore_cmd(&config, args),
         Command::Task { sub } => {
-            if let TaskSubcommand::Evidence { as_human: true, .. } = &sub {
+            if matches!(
+                sub,
+                TaskSubcommand::Evidence { as_human: true, .. }
+                    | TaskSubcommand::Cancel { as_human: true, .. }
+            ) {
                 reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;
             }
             let e = init_engines(&config)?;
@@ -292,7 +307,11 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             )
         }
         Command::Wait { sub } => {
-            if let WaitSubcommand::Resolve { as_human: true, .. } = &sub {
+            if matches!(
+                sub,
+                WaitSubcommand::Resolve { as_human: true, .. }
+                    | WaitSubcommand::Reject { as_human: true, .. }
+            ) {
                 reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;
             }
             let e = init_engines(&config)?;
@@ -335,6 +354,12 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             handle_design_cmd(&e.design, &cli_actor, sub).await
         }
         Command::Serve => run_serve(config, cli.replication_poll_secs).await,
+        Command::ReloadPacks {
+            api_url,
+            dry_run,
+            token,
+            json,
+        } => run_reload_packs_cli(&api_url, dry_run, token.as_deref(), json).await,
     }
 }
 
@@ -520,6 +545,8 @@ async fn run_serve(
 
     let edition = state.licensing.edition();
     let publication_mode = state.reporting.publication_mode();
+    #[cfg(unix)]
+    let sighup_handle = spawn_sighup_pack_reloader(state.clone());
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(
@@ -539,6 +566,8 @@ async fn run_serve(
         })
         .await?;
     scheduler_handle.abort();
+    #[cfg(unix)]
+    sighup_handle.abort();
 
     if let Some(handle) = worker_handle {
         let _ = handle.await;
@@ -573,4 +602,85 @@ async fn shutdown_signal() {
         let _ = tokio::signal::ctrl_c().await;
         info!("signal d'arrêt reçu, fermeture propre de Trimtab");
     }
+}
+
+#[cfg(unix)]
+fn spawn_sighup_pack_reloader(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        else {
+            return;
+        };
+        let system = ActorContext::system("trimtab-sighup");
+        while sig.recv().await.is_some() {
+            let data_dir = state.config.data_packs_dir();
+            match PackRegistry::load_merged(&state.config.packs_dir, Some(&data_dir)) {
+                Ok(reloaded) => {
+                    if let Err(err) = state.db.sync_projects(&reloaded) {
+                        warn!(error = %err, "SIGHUP : échec sync_projects SQLite");
+                        continue;
+                    }
+                    let count = reloaded.len();
+                    state.packs.replace(Arc::new(reloaded));
+                    state.emit_event("*", "packs", "sighup_packs_reloaded", None, &system.actor);
+                    info!(
+                        projects_count = count,
+                        "SIGHUP : packs YAML rechargés à chaud avec succès"
+                    );
+                }
+                Err(err) => {
+                    warn!(error = %err, "SIGHUP : rechargement des packs refusé (pack invalide, état précédent conservé)");
+                }
+            }
+        }
+    })
+}
+
+async fn run_reload_packs_cli(
+    api_url: &str,
+    dry_run: bool,
+    token: Option<&str>,
+    as_json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = api_url.trim_end_matches('/');
+    let url = if dry_run {
+        format!("{base}/v1/admin/packs/reload?dry_run=true")
+    } else {
+        format!("{base}/v1/admin/packs/reload")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let mut req = client.post(&url);
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    } else {
+        req = req
+            .header("x-trimtab-actor", "cli-admin")
+            .header("x-trimtab-role", "human");
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    let payload: serde_json::Value = resp.json().await?;
+    if !status.is_success() {
+        return Err(format!("échec reload-packs (HTTP {status}) : {payload}").into());
+    }
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        let count = payload
+            .get("projects_count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if dry_run {
+            let diff = payload
+                .get("diff")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            println!("Validation à blanc OK ({count} projet(s)) : {diff}");
+        } else {
+            println!("Packs rechargés à chaud ({count} projet(s)).");
+        }
+    }
+    Ok(())
 }

@@ -7,9 +7,18 @@ protocol:
     - execution
     - verification
     - clos
+    - annulee
     - suspendue
     - en_attente_utilisateur
   profiles:
+    doc:
+      required_gates:
+        verification->clos:
+          - vault_synchronise
+    pilotage:
+      required_gates:
+        verification->clos:
+          - vault_synchronise
     leger:
       required_gates:
         verification->clos:

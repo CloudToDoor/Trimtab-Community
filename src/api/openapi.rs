@@ -91,6 +91,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/cancel",
+        &[(
+            "post",
+            "Annule ou marque comme doublon une tâche (état terminal annulee, sans portes techniques)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/projects/{project_id}/tasks/{task_id}/amend",
         &[("post", "Amende une tâche active")],
     );
@@ -129,6 +137,14 @@ pub fn openapi_document() -> Value {
         &[(
             "post",
             "Résout une attente utilisateur (rôle human obligatoire si blocking=true)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/waits/{wait_id}/reject",
+        &[(
+            "post",
+            "Refuse une attente utilisateur avec motif (statut rejected, rôle human obligatoire si blocking=true)",
         )],
     );
     add_ops(
@@ -537,6 +553,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/admin/projects/parse-yaml",
+        &[(
+            "post",
+            "Analyse, valide (zéro-secret D010 + parseurs canoniques) et calcule l'aperçu/diff d'un ou plusieurs fichiers .yaml importés depuis l'UI (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/projects/{project_id}",
         &[(
             "put",
@@ -580,7 +604,39 @@ pub fn openapi_document() -> Value {
         "/v1/admin/packs/reload",
         &[(
             "post",
-            "Rechargement atomique à chaud des packs YAML depuis le disque (rôle human requis)",
+            "Rechargement atomique à chaud des packs YAML depuis le disque (rôle human requis ; ?dry_run=true pour diff à blanc)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/pack/files",
+        &[("get", "Liste les fichiers YAML du pack actif")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/pack/files/{file_name}",
+        &[
+            ("get", "Lit le contenu YAML brut d'un fichier de pack autorisé"),
+            (
+                "put",
+                "Valide et met à jour atomiquement un fichier YAML du pack éditable/overlay avec reload immédiat (rôle human requis)",
+            ),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/pack/promote-overlay",
+        &[(
+            "post",
+            "Promeut un pack /config/packs:ro en overlay éditable dans /data/packs (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/pack/overlay",
+        &[(
+            "delete",
+            "Supprime l'overlay /data/packs et revient au pack immuable /config/packs:ro (rôle human requis)",
         )],
     );
     add_ops(

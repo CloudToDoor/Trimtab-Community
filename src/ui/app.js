@@ -104,7 +104,13 @@ function fmtUptime(s) {
   return h ? `${h} h ${String(m).padStart(2, "0")}` : m ? `${m} min ${sec} s` : `${sec} s`;
 }
 
-const PROFILE_LABEL = { leger: "léger", standard: "standard", critique: "critique" };
+const PROFILE_LABEL = {
+  leger: "léger",
+  standard: "standard",
+  critique: "critique",
+  doc: "doc",
+  pilotage: "pilotage"
+};
 const ROLE_LABEL = { human: "humain", agent: "agent" };
 const GATE_STATUS_LABEL = { passed: "validée", failed: "en échec", pending: "en attente" };
 
@@ -1139,7 +1145,7 @@ async function refreshAll(opts = {}) {
 }
 
 function renderAll() {
-  const activeTasks = state.tasks.filter(t => !["suspendue", "clos"].includes(t.state));
+  const activeTasks = state.tasks.filter(t => !["suspendue", "clos", "annulee"].includes(t.state));
   const openInbox = state.inbox.filter(i => i.status === "new" || i.status === "triaged");
   const metrics = state.packDetail?.metrics || {};
 
@@ -1232,7 +1238,7 @@ function renderDashboard(m, activeTasks, openInbox) {
     ? state.waits.slice(0, 4).map(waitCardHtml).join("")
     : '<div class="empty">Aucune validation en attente — voie libre.</div>';
 
-  const recentTasks = state.tasks.filter(t => t.state !== "clos").slice(0, 5);
+  const recentTasks = state.tasks.filter(t => !["clos", "annulee"].includes(t.state)).slice(0, 5);
   $("dashTasksList").innerHTML = recentTasks.length
     ? recentTasks.map(t => `
       <div class="item-card clickable" data-open-task="${esc(t.id)}">
@@ -1359,13 +1365,14 @@ function renderKanban() {
     ["execution", "Exécution"],
     ["verification", "Vérification"],
     ["suspendue", "En pause"],
-    ["clos", "Clos"]
+    ["clos", "Clos"],
+    ["annulee", "Annulée"]
   ];
   const prof = $("taskProfileFilter").value;
   const q = $("taskSearchInput").value.trim().toLowerCase();
   const filtered = state.tasks.filter(t => {
     if (prof && t.profile !== prof) return false;
-    if (q && !`${t.id} ${t.title} ${t.description}`.toLowerCase().includes(q)) return false;
+    if (q && !`${t.id} ${t.title} ${t.description || ""} ${t.next_action || ""}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -1604,14 +1611,17 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
     <button class="sm" id="btnRecordEvidence">+ Preuve</button>
     <button class="sm" id="btnClaimTask">${t.owner_session === viewer.sessionId ? "Re-revendiquer" : "Revendiquer"}</button>
     ${t.owner_session ? '<button class="sm" id="btnReleaseTask">Libérer</button>' : ""}
-    <button class="sm" id="btnAmendTask">Amender</button>
-    ${!["clos", "suspendue", "en_attente_utilisateur"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">Urgence</button>' : ""}
+    ${!["clos", "annulee"].includes(t.state) ? '<button class="sm" id="btnAmendTask">Amender</button>' : ""}
+    ${!["clos", "annulee", "suspendue", "en_attente_utilisateur"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">Urgence</button>' : ""}
+    ${!["clos", "annulee"].includes(t.state) ? '<button class="sm danger" id="btnCancelTask">Annuler</button>' : ""}
     <button class="sm" id="btnRunJitFromTask">JiT Tests</button>
     <button class="sm" id="btnCopyJitJson">JSON</button>
   `;
 
   const blockerBannerHtml = t.state === "clos"
     ? `<div class="blocker-box ok"><strong>✓ Tâche close</strong><div class="meta">Toutes les portes du profil « ${esc(profileLabel(t.profile))} » ont été validées.</div></div>`
+    : t.state === "annulee"
+      ? `<div class="blocker-box warn"><strong>⊘ Tâche annulée (${esc(t.close_reason || "cancelled")})</strong><div class="meta">${t.duplicate_of ? `Doublon de ${esc(t.duplicate_of)} • ` : ""}${esc(t.next_action || "Clôture sans exécution")}</div></div>`
     : blockers.length
       ? `<div class="blocker-box ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">
           <div class="between">
@@ -1663,6 +1673,14 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       </div>`
     : "";
 
+  const recentRejected = (jit.recent_wait_outcomes || []).filter(w => w.status === "rejected");
+  const recentOutcomesHtml = recentRejected.length
+    ? `<div class="item-card warn">
+        <div class="between"><strong>Attentes récemment refusées (${recentRejected.length})</strong><span class="badge danger">Refus humain</span></div>
+        ${recentRejected.map(w => `<div class="meta" style="margin-top:6px"><strong class="mono">${esc(w.id)}</strong> — ${esc(w.resolution_note || "Refusée")} <span style="opacity:.7">(${esc(w.resolved_by_actor || "humain")})</span></div>`).join("")}
+      </div>`
+    : "";
+
   $("taskInspectorBody").innerHTML = `
     <div style="display:flex;flex-direction:column;gap:14px">
       <div>
@@ -1681,6 +1699,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       ${renderTaskTrajectoryHtml(t, gatesNext)}
       ${blockerBannerHtml}
       ${inlineWaitsHtml}
+      ${recentOutcomesHtml}
 
       <div class="item-card">
         <div class="between">
@@ -1804,6 +1823,27 @@ function wireTaskInspectorButtons(task, gatesNext, missingHumanGates = []) {
   });
 
   byId("btnRecordEvidence")?.addEventListener("click", () => openEvidenceModalForGate(task, gatesNext, null));
+
+  byId("btnCancelTask")?.addEventListener("click", () => {
+    openModal(`Annuler / marquer doublon : ${task.id}`, `<form style="display:flex;flex-direction:column;gap:12px">
+      <div class="field"><label>Motif normalisé</label><select name="close_reason"><option value="cancelled" selected>Annulée (cancelled)</option><option value="duplicate">Doublon (duplicate)</option><option value="obsolete">Obsolète (obsolete)</option></select></div>
+      <div class="field"><label>Tâche canonique (si doublon)</label><input name="duplicate_of" placeholder="Ex : ${esc(state.project)}-T-0001"></div>
+      <div class="field"><label>Explication</label><textarea name="reason" required placeholder="Pourquoi cette tâche est-elle annulée ou en doublon ?"></textarea></div>
+      <button class="danger pill" type="submit">Confirmer l'annulation</button>
+    </form>`, async fd => {
+      await api(`/v1/projects/${p}/tasks/${tid}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({
+          expected_version: task.version,
+          close_reason: fd.get("close_reason") || "cancelled",
+          duplicate_of: (fd.get("duplicate_of") || "").trim() || null,
+          reason: (fd.get("reason") || "").trim()
+        })
+      });
+      toast(`Tâche ${task.id} annulée`, "ok");
+      await refreshAll();
+    });
+  });
 
   byId("btnAmendTask")?.addEventListener("click", () => {
     openModal(`Amender ${task.id}`, `<form style="display:flex;flex-direction:column;gap:12px">
@@ -2065,6 +2105,7 @@ function waitCardHtml(w) {
         ${allGateIds.map(gid => `<option value="${esc(gid)}" ${gid === preselected ? "selected" : ""}>✓ ${esc(gid)}</option>`).join("")}
       </select>` : `<input data-wait-gate="${esc(w.id)}" placeholder="gate_id (optionnel)" style="width:140px">`}
       <button class="primary sm pill" data-resolve-wait="${esc(w.id)}" ${canResolve ? "" : 'disabled title="Réservé au rôle Humain"'}>${canResolve ? "Valider" : "Humain requis"}</button>
+      <button class="danger sm pill" data-reject-wait="${esc(w.id)}" ${canResolve ? "" : 'disabled title="Réservé au rôle Humain"'}>Refuser</button>
     </div>
   </div>`;
 }
@@ -2085,7 +2126,7 @@ function renderWaitsAndInbox(openInbox) {
         </div>
         ${i.body ? `<div class="meta">${esc(i.body)}</div>` : ""}
         <div class="row">
-          <select data-inbox-prof="${esc(i.id)}"><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
+          <select data-inbox-prof="${esc(i.id)}"><option value="doc">doc</option><option value="pilotage">pilotage</option><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
           <button class="primary sm pill" data-promote-inbox="${esc(i.id)}">Promouvoir</button>
           <button class="sm ghost" data-dismiss-inbox="${esc(i.id)}">Écarter</button>
         </div>
@@ -2424,7 +2465,7 @@ function openCreateTaskModal() {
     <div class="field"><label>Description</label><textarea name="description" placeholder="Contexte et critères d'acceptation…"></textarea></div>
     <div class="grid-2" style="gap:10px">
       <div class="field"><label>Profil de rigueur</label>
-        <select name="profile"><option value="leger">Léger</option><option value="standard" selected>Standard</option><option value="critique">Critique</option></select>
+        <select name="profile"><option value="doc">Doc</option><option value="pilotage">Pilotage</option><option value="leger">Léger</option><option value="standard" selected>Standard</option><option value="critique">Critique</option></select>
       </div>
       <div class="field"><label>Domaines</label><input name="domains" placeholder="ui, api, securite"></div>
     </div>
@@ -2575,10 +2616,138 @@ function setWizStep(step) {
     if (pane) pane.style.display = i === state.wizStep ? "flex" : "none";
   }
   document.querySelectorAll("#wizTabs .tab").forEach(t => t.classList.toggle("active", Number(t.dataset.wstep) === state.wizStep));
+  const targetByStep = { 1: "pack.yaml", 2: "rules.yaml", 3: "repos.yaml", 4: "pack.yaml", 5: "resources.yaml", 6: "inference.yaml" };
+  if ($("wizYamlTargetFile") && targetByStep[state.wizStep]) {
+    $("wizYamlTargetFile").value = targetByStep[state.wizStep];
+  }
+}
+
+function renderWizYamlSummary(report = null) {
+  const box = $("wizYamlImportSummary");
+  if (!box) return;
+  const staged = Object.keys(state.wizRawYamlFiles || {});
+  if (!report && !staged.length) {
+    box.innerHTML = "";
+    return;
+  }
+  const diffs = report?.diffs || staged.map(f => ({ file_name: f, status: "staged", lines_added: 0, lines_removed: 0 }));
+  const errs = report?.errors || [];
+  const warns = report?.warnings || [];
+  box.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
+      <div class="between" style="flex-wrap:wrap;gap:6px">
+        <div class="row" style="flex-wrap:wrap">
+          ${diffs.map(d => {
+            const label = d.status === "added"
+              ? `${d.file_name} (+${d.lines_added})`
+              : d.status === "modified"
+                ? `${d.file_name} (+${d.lines_added}/-${d.lines_removed})`
+                : d.status === "unchanged"
+                  ? `${d.file_name} (inchangé)`
+                  : d.file_name;
+            return `<span class="badge ${d.status === "unchanged" ? "" : "ok"} mono">${esc(label)}</span>`;
+          }).join("")}
+        </div>
+        ${staged.length ? '<button type="button" class="xs ghost" id="btnWizClearYaml">Retirer l’import</button>' : ""}
+      </div>
+      ${errs.map(err => `<div class="meta" style="color:var(--danger)">• ${esc(err)}</div>`).join("")}
+      ${warns.map(w => `<div class="meta" style="color:var(--warn)">• ${esc(w)}</div>`).join("")}
+    </div>`;
+  $("btnWizClearYaml")?.addEventListener("click", () => {
+    state.wizRawYamlFiles = {};
+    renderWizYamlSummary();
+    toast("Import YAML retiré du brouillon", "info");
+  });
+}
+
+async function importWizardYamlMap(filesMap) {
+  const keys = Object.keys(filesMap || {});
+  if (!keys.length) {
+    toast("Aucun fichier .yaml reconnu dans la sélection", "err");
+    return;
+  }
+  try {
+    const projectId = $("wizProjectId")?.value?.trim() || null;
+    const rep = await api("/v1/admin/projects/parse-yaml", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, files: filesMap })
+    });
+    if (!rep.valid) {
+      renderWizYamlSummary(rep);
+      toast(`Import YAML refusé (${plural((rep.errors || []).length, "erreur", "erreurs")})`, "err");
+      return;
+    }
+    state.wizRawYamlFiles = Object.assign({}, state.wizRawYamlFiles || {}, rep.accepted_files || {});
+    const p = rep.parsed || {};
+    if (p.manifest) {
+      if (!state.wizEditMode && p.manifest.project_id) $("wizProjectId").value = p.manifest.project_id;
+      if (p.manifest.name) $("wizProjectName").value = p.manifest.name;
+      if (typeof p.manifest.description === "string") $("wizProjectDesc").value = p.manifest.description;
+      if (Array.isArray(p.manifest.vaults) && p.manifest.vaults.length) {
+        state.wizVaults = p.manifest.vaults.map(v => Object.assign({}, v));
+      }
+    }
+    if (Array.isArray(p.rules)) state.wizRules = p.rules.map(r => Object.assign({}, r));
+    if (Array.isArray(p.repos)) state.wizRepos = p.repos.map(r => Object.assign({}, r));
+    if (p.resources && Array.isArray(p.resources.resources)) {
+      state.wizResources = p.resources.resources.map(r => Object.assign({}, r));
+    }
+    if (p.inference) {
+      const fillInf = (pfx, obj) => {
+        if (!obj) return;
+        const presetVal = obj.preset && obj.preset !== "off" ? obj.preset : "off";
+        const sel = $(`${pfx}Preset`);
+        if (sel && !Array.from(sel.options).some(o => o.value === presetVal)) {
+          const opt = document.createElement("option");
+          opt.value = presetVal;
+          opt.textContent = presetVal;
+          sel.appendChild(opt);
+        }
+        if (sel) sel.value = presetVal;
+        $(`${pfx}Model`).value = obj.model || "";
+        $(`${pfx}Url`).value = obj.base_url || "";
+        $(`${pfx}KeyEnv`).value = obj.api_key_env || "";
+        $(`${pfx}Ctx`).value = obj.context_length || "";
+        $(`${pfx}AutoManage`).checked = Boolean(obj.auto_manage_models);
+        $(`${pfx}ExclusiveVram`).checked = Boolean(obj.exclusive_vram);
+        $(`${pfx}FlashAttn`).checked = Boolean(obj.flash_attention);
+      };
+      fillInf("wizEmb", p.inference.code_embeddings);
+      fillInf("wizAdv", p.inference.advisor);
+    }
+    renderWizLists();
+    renderWizYamlSummary(rep);
+    toast(`${plural(Object.keys(rep.accepted_files || {}).length, "fichier YAML importé et validé", "fichiers YAML importés et validés")}`, "ok");
+    if ($("wizProjectId").value.trim() && $("wizProjectName").value.trim()) {
+      const val = await api("/v1/admin/projects/validate", { method: "POST", body: JSON.stringify(collectWizardDraft()) });
+      $("wizValidationBox").innerHTML = `
+        <div class="item-card ${val.valid ? "" : "danger"}">
+          <div class="between"><strong>${val.valid ? "✓ Brouillon prêt à enregistrer" : "Erreurs détectées"}</strong>
+            <span class="badge ${val.valid ? "ok" : "danger"}">${val.valid ? "VALIDE" : plural((val.errors || []).length, "erreur", "erreurs")}</span></div>
+          ${(val.errors || []).map(err => `<div class="meta" style="color:var(--danger)">• ${esc(err)}</div>`).join("")}
+          ${(val.warnings || []).map(w => `<div class="meta" style="color:var(--warn)">• ${esc(w)}</div>`).join("")}
+        </div>`;
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+async function readYamlFileList(fileList) {
+  const filesMap = {};
+  const allowed = new Set(["pack.yaml", "protocols.yaml", "rules.yaml", "repos.yaml", "resources.yaml", "inference.yaml", "design.yaml", "exec.yaml"]);
+  for (const file of Array.from(fileList || [])) {
+    const base = (file.name || "").split(/[\\/]/).pop().trim().toLowerCase();
+    const canonical = base.endsWith(".yml") ? `${base.slice(0, -4)}.yaml` : base;
+    if (!allowed.has(canonical)) continue;
+    filesMap[canonical] = await file.text();
+  }
+  await importWizardYamlMap(filesMap);
 }
 
 function resetProjectWizard() {
   state.wizEditMode = false;
+  state.wizRawYamlFiles = {};
   $("wizHeaderTitle").textContent = "Nouveau projet";
   $("wizModeBadge").textContent = "création → /data/packs";
   $("wizProjectId").value = "";
@@ -2598,6 +2767,7 @@ function resetProjectWizard() {
   });
   $("wizDocsInherit").checked = true;
   $("wizValidationBox").innerHTML = "";
+  renderWizYamlSummary();
   renderWizLists();
   setWizStep(1);
 }
@@ -2605,8 +2775,9 @@ function resetProjectWizard() {
 async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   const pk = await api(`/v1/admin/projects/${encodeURIComponent(projectId)}/pack`);
   state.wizEditMode = !duplicateAsNew && Boolean(pk.editable);
+  state.wizRawYamlFiles = {};
   $("wizHeaderTitle").textContent = state.wizEditMode ? `Modifier « ${pk.project_id} »` : `Cloner « ${pk.project_id} »`;
-  $("wizModeBadge").textContent = state.wizEditMode ? "édition → /data/packs" : "clone → /data/packs";
+  $("wizModeBadge").textContent = state.wizEditMode ? `édition → ${pk.source === "data_overlay" ? "overlay" : "/data/packs"}` : "clone → /data/packs";
   $("wizProjectId").value = state.wizEditMode ? pk.project_id : `${pk.project_id}-custom`;
   $("wizProjectId").disabled = state.wizEditMode;
   $("wizProjectName").value = pk.manifest?.name || pk.project_id;
@@ -2620,7 +2791,15 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   state.wizResources = (pk.resources?.resources || []).map(r => Object.assign({}, r));
 
   const fillInf = (pfx, obj) => {
-    $(`${pfx}Preset`).value = obj.preset && obj.preset !== "off" ? obj.preset : "off";
+    const presetVal = obj.preset && obj.preset !== "off" ? obj.preset : "off";
+    const sel = $(`${pfx}Preset`);
+    if (sel && !Array.from(sel.options).some(o => o.value === presetVal)) {
+      const opt = document.createElement("option");
+      opt.value = presetVal;
+      opt.textContent = presetVal;
+      sel.appendChild(opt);
+    }
+    $(`${pfx}Preset`).value = presetVal;
     $(`${pfx}Model`).value = obj.model || "";
     $(`${pfx}Url`).value = obj.base_url || "";
     $(`${pfx}KeyEnv`).value = obj.api_key_env || "";
@@ -2633,6 +2812,7 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   $("wizDocsInherit").checked = true;
   fillInf("wizAdv", pk.inference?.advisor || {});
   $("wizValidationBox").innerHTML = "";
+  renderWizYamlSummary();
   renderWizLists();
   setWizStep(1);
 }
@@ -2696,7 +2876,8 @@ function collectWizardDraft() {
         context_length: $("wizAdvCtx").value ? Number($("wizAdvCtx").value) : null,
         flash_attention: $("wizAdvFlashAttn").checked ? true : null
       }
-    }
+    },
+    raw_yaml_files: state.wizRawYamlFiles || {}
   };
 }
 
@@ -2715,11 +2896,12 @@ function renderProjectsManager() {
         <div class="item-card ${p.project_id === state.project ? "selected" : ""}" style="margin-bottom:8px">
           <div class="between">
             <strong>${esc(p.name || p.project_id)}</strong>
-            <span class="badge ${p.editable ? "ok" : ""}">${p.editable ? "modifiable" : "lecture seule"}</span>
+            <span class="badge ${p.editable ? "ok" : ""}">${p.source === "data_overlay" ? "overlay éditable" : p.editable ? "modifiable" : "lecture seule"}</span>
           </div>
           <div class="meta mono">${esc(p.project_id)} • ${plural(p.repos_count ?? 0, "dépôt", "dépôts")} • ${plural(p.vaults_count ?? 0, "vault", "vaults")}</div>
-          <div class="row">
-            ${p.editable ? `<button class="xs primary pill" data-wiz-edit="${esc(p.project_id)}">Modifier</button>` : `<button class="xs pill" data-wiz-clone="${esc(p.project_id)}">Cloner</button>`}
+          <div class="row" style="flex-wrap:wrap">
+            ${p.editable ? `<button class="xs primary pill" data-wiz-edit="${esc(p.project_id)}">Modifier</button>` : `<button class="xs pill" data-wiz-overlay="${esc(p.project_id)}">Activer overlay</button><button class="xs ghost" data-wiz-clone="${esc(p.project_id)}">Cloner</button>`}
+            ${p.source === "data_overlay" ? `<button class="xs ghost" data-wiz-reset-overlay="${esc(p.project_id)}">Revenir :ro</button>` : ""}
             <button class="xs ghost" data-wiz-boot="${esc(p.project_id)}">Kit IA</button>
           </div>
         </div>`).join("")
@@ -2737,8 +2919,9 @@ async function loadQuickBootstrap(projectId) {
 
 async function discoverWizardModels(prefix) {
   const preset = $(`${prefix}Preset`).value;
-  if (!["lmstudio", "ollama"].includes(preset)) {
-    toast("Sélectionnez LM Studio ou Ollama pour découvrir les modèles locaux", "info");
+  const discoverable = ["lmstudio", "ollama", "llamacpp", "openai_compat", "vllm", "localai", "litellm", "openai", "openrouter"];
+  if (!discoverable.includes(preset)) {
+    toast("Sélectionnez LM Studio, Ollama, llama.cpp ou un serveur OpenAI-compatible pour découvrir les modèles", "info");
     return;
   }
   const params = new URLSearchParams({ preset });
@@ -3104,6 +3287,39 @@ $("btnRadarScan").addEventListener("click", async () => {
 });
 
 $("wizTabs").addEventListener("click", e => { const tab = e.target.closest(".tab"); if (tab) setWizStep(tab.dataset.wstep); });
+$("btnWizImportFiles")?.addEventListener("click", () => $("wizYamlFilesInput")?.click());
+$("btnWizImportDir")?.addEventListener("click", () => $("wizYamlDirInput")?.click());
+$("wizYamlFilesInput")?.addEventListener("change", e => { readYamlFileList(e.target.files); e.target.value = ""; });
+$("wizYamlDirInput")?.addEventListener("change", e => { readYamlFileList(e.target.files); e.target.value = ""; });
+$("btnWizTogglePaste")?.addEventListener("click", () => {
+  const box = $("wizYamlPasteBox");
+  if (box) box.style.display = box.style.display === "none" ? "flex" : "none";
+});
+$("btnWizCancelPaste")?.addEventListener("click", () => {
+  if ($("wizYamlPasteBox")) $("wizYamlPasteBox").style.display = "none";
+});
+$("btnWizApplyPaste")?.addEventListener("click", () => {
+  const fname = $("wizYamlTargetFile")?.value || "rules.yaml";
+  const text = $("wizYamlPasteText")?.value || "";
+  if (!text.trim()) { toast("Collez un contenu YAML avant de valider", "err"); return; }
+  importWizardYamlMap({ [fname]: text }).then(() => {
+    if ($("wizYamlPasteBox") && state.wizRawYamlFiles?.[fname]) {
+      $("wizYamlPasteBox").style.display = "none";
+    }
+  });
+});
+const wizDrop = $("wizYamlDropzone");
+if (wizDrop) {
+  wizDrop.addEventListener("dragover", e => { e.preventDefault(); wizDrop.style.borderColor = "var(--accent)"; });
+  wizDrop.addEventListener("dragleave", () => { wizDrop.style.borderColor = ""; });
+  wizDrop.addEventListener("drop", async e => {
+    e.preventDefault();
+    wizDrop.style.borderColor = "";
+    if (e.dataTransfer?.files?.length) {
+      await readYamlFileList(e.dataTransfer.files);
+    }
+  });
+}
 $("btnWizPrev").addEventListener("click", () => setWizStep(state.wizStep - 1));
 $("btnWizNext").addEventListener("click", () => setWizStep(state.wizStep + 1));
 $("btnWizNew").addEventListener("click", resetProjectWizard);
@@ -3216,6 +3432,21 @@ document.addEventListener("click", async e => {
         method: "POST", body: JSON.stringify({ resolution_note: note, satisfies_gate_id: gate })
       });
       toast(`Validation ${wid} enregistrée`, "ok");
+      await refreshAll();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const rejWait = e.target.closest("[data-reject-wait]");
+  if (rejWait) {
+    const wid = rejWait.dataset.rejectWait;
+    const card = rejWait.closest(".item-card");
+    const reason = card?.querySelector("[data-wait-note]")?.value?.trim() || "Refusé depuis l'interface Trimtab";
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/waits/${encodeURIComponent(wid)}/reject`, {
+        method: "POST", body: JSON.stringify({ reason })
+      });
+      toast(`Attente ${wid} refusée`, "warn");
       await refreshAll();
     } catch (err) { toast(err.message, "err"); }
     return;
@@ -3345,6 +3576,22 @@ document.addEventListener("click", async e => {
 
   const wEdit = e.target.closest("[data-wiz-edit]");
   if (wEdit) { loadProjectIntoWizard(wEdit.dataset.wizEdit, false).catch(err => toast(err.message, "err")); return; }
+  const wOverlay = e.target.closest("[data-wiz-overlay]");
+  if (wOverlay) {
+    const pid = wOverlay.dataset.wizOverlay;
+    api(`/v1/admin/projects/${encodeURIComponent(pid)}/pack/promote-overlay`, { method: "POST" })
+      .then(() => { toast(`Overlay éditable activé pour « ${pid} »`, "ok"); return refreshAll().then(() => loadProjectIntoWizard(pid, false)); })
+      .catch(err => toast(err.message, "err"));
+    return;
+  }
+  const wResetOverlay = e.target.closest("[data-wiz-reset-overlay]");
+  if (wResetOverlay) {
+    const pid = wResetOverlay.dataset.wizResetOverlay;
+    api(`/v1/admin/projects/${encodeURIComponent(pid)}/pack/overlay`, { method: "DELETE" })
+      .then(() => { toast(`Pack « ${pid} » revenu au montage lecture seule`, "ok"); return refreshAll(); })
+      .catch(err => toast(err.message, "err"));
+    return;
+  }
   const wClone = e.target.closest("[data-wiz-clone]");
   if (wClone) { loadProjectIntoWizard(wClone.dataset.wizClone, true).catch(err => toast(err.message, "err")); return; }
   const wBoot = e.target.closest("[data-wiz-boot]");

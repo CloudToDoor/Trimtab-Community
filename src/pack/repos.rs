@@ -81,6 +81,10 @@ pub struct RepoCodegraphDef {
     pub enabled: bool,
     #[serde(default)]
     pub branch: Option<String>,
+    /// Dépôt optionnel (D021, A7=b) : une indisponibilité distante génère un avertissement
+    /// sans bloquer `last_success` ni incrémenter les erreurs fatales du job.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

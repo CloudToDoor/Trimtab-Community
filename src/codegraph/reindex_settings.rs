@@ -91,6 +91,8 @@ impl Default for ReindexLimits {
 #[serde(default)]
 pub struct ReindexSettings {
     pub schedule: ReindexSchedule,
+    /// Déclenche une passe incrémentale (par HEAD) au démarrage du serveur (faux par défaut, D021).
+    pub reindex_on_boot: bool,
     pub reembed_on_model_change: ReembedPolicy,
     pub limits: ReindexLimits,
     /// Dépôts à indexer (vide = tous ceux qui ont `codegraph.enabled: true`).

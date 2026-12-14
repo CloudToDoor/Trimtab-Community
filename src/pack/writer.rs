@@ -13,8 +13,9 @@ use crate::pack::repos::RepoDef;
 use crate::pack::resources::{ResourceCategory, ResourceDef, ResourcesSpec};
 use crate::pack::rules::RuleDef;
 use crate::pack::{
-    resolve_safe_vault_dir, InferenceSpec, LoadedPack, PackError, PackSource, ProtocolSpec,
-    ReposSpec, RulesSpec, VaultDef,
+    is_allowed_pack_file, resolve_safe_vault_dir, DesignSpec, ExecSpec, InferenceSpec, LoadedPack,
+    PackError, PackManifest, PackSource, ProtocolSpec, ReposSpec, RulesSpec, VaultDef,
+    OVERLAY_MARKER_FILE,
 };
 
 const PRESET_PROTO_STANDARD: &str = include_str!("../../packs/default/protocols.yaml");
@@ -23,8 +24,14 @@ const PRESET_RULES_DEFAULT: &str = include_str!("../../packs/default/rules.yaml"
 const PRESET_PROTO_AGILE: &str = r#"version: 1
 protocol:
   id: agile-v1
-  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  states: [triage, plan, execution, verification, clos, annulee, suspendue, en_attente_utilisateur]
   profiles:
+    doc:
+      required_gates:
+        verification->clos: [relecture_doc]
+    pilotage:
+      required_gates:
+        verification->clos: [relecture_doc]
     leger:
       required_gates:
         verification->clos: [tests_unitaires]
@@ -38,6 +45,9 @@ protocol:
         execution->verification: [tests_unitaires, lint_zero_warning]
         verification->clos: [validation_humaine_cloture]
 gates:
+  - id: relecture_doc
+    kind: manual
+    description: "Relecture de cohérence documentaire ou de pilotage."
   - id: plan_valide
     kind: manual
     description: "Plan court enregistré avant exécution."
@@ -57,8 +67,14 @@ gates:
 const PRESET_PROTO_STRICT: &str = r#"version: 1
 protocol:
   id: strict-v1
-  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  states: [triage, plan, execution, verification, clos, annulee, suspendue, en_attente_utilisateur]
   profiles:
+    doc:
+      required_gates:
+        verification->clos: [relecture_doc]
+    pilotage:
+      required_gates:
+        verification->clos: [relecture_doc, validation_humaine_cloture]
     leger:
       required_gates:
         plan->execution: [plan_valide]
@@ -74,6 +90,9 @@ protocol:
         execution->verification: [tests_unitaires, lint_zero_warning]
         verification->clos: [ci_locale_verte, validation_humaine_cloture]
 gates:
+  - id: relecture_doc
+    kind: manual
+    description: "Relecture de cohérence documentaire ou de pilotage."
   - id: plan_valide
     kind: manual
     description: "Plan court et impacts enregistrés avant modification."
@@ -138,6 +157,7 @@ fn default_states() -> Vec<String> {
         "execution".to_string(),
         "verification".to_string(),
         "clos".to_string(),
+        "annulee".to_string(),
         "suspendue".to_string(),
         "en_attente_utilisateur".to_string(),
     ]
@@ -186,6 +206,337 @@ pub struct ProjectPackDraft {
     pub resources: Vec<ResourceDef>,
     #[serde(default)]
     pub inference: InferenceDraft,
+    /// Fichiers YAML bruts importés depuis l'UI (glisser-déposer / sélecteur / collage, `trimtab-I-0008`).
+    /// Chaque fichier est validé (liste blanche + zéro-secret D010 + parseur canonique) avant écriture.
+    #[serde(default)]
+    pub raw_yaml_files: BTreeMap<String, String>,
+}
+
+/// Résumé d'un fichier YAML importé (validation + diff par rapport au pack actif).
+#[derive(Debug, Clone, Serialize)]
+pub struct YamlImportFileDiff {
+    pub file_name: String,
+    /// `"added"` | `"modified"` | `"unchanged"`
+    pub status: &'static str,
+    pub lines_before: usize,
+    pub lines_after: usize,
+    pub lines_added: usize,
+    pub lines_removed: usize,
+}
+
+/// Résultat d'analyse et de prévisualisation d'un import YAML (`POST /v1/admin/projects/parse-yaml`).
+#[derive(Debug, Clone, Serialize)]
+pub struct YamlImportPreview {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub accepted_files: BTreeMap<String, String>,
+    pub diffs: Vec<YamlImportFileDiff>,
+    pub parsed: serde_json::Value,
+}
+
+/// Détecte un secret en clair dans un fichier YAML de pack tout en autorisant les références
+/// légitimes par nom de variable d'environnement (`*_env`, D010).
+pub fn detect_inline_yaml_secret(content: &str) -> Option<&'static str> {
+    if content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
+        return Some("clé privée PEM détectée (utilisez une référence *_FILE / *_env, D010)");
+    }
+
+    const TOKEN_PREFIXES: &[&str] = &[
+        "ghp_",
+        "github_pat_",
+        "glpat-",
+        "sk-proj-",
+        "sk-ant-",
+        "sk-live-",
+        "sk-test-",
+        "sk-or-",
+        "AKIA",
+        "hvs.",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
+        "Bearer eyJ",
+    ];
+    const BARE_SECRET_KEYS: &[&str] = &[
+        "api_key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "private_key",
+        "webhook_secret",
+        "client_secret",
+        "access_token",
+        "auth_token",
+    ];
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if TOKEN_PREFIXES.iter().any(|p| trimmed.contains(p)) {
+            return Some(
+                "jeton fournisseur en clair détecté (utilisez une variable *_env / *_FILE, D010)",
+            );
+        }
+        if has_embedded_url_credentials(trimmed) {
+            return Some(
+                "identifiant intégré dans une URL détecté (retirez user:pass@ de l'URL, D010)",
+            );
+        }
+        if let Some((raw_key, raw_val)) = trimmed.split_once(':') {
+            let key = raw_key
+                .trim()
+                .trim_start_matches('-')
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase();
+            if key.ends_with("_env") || key.ends_with("_file") {
+                continue;
+            }
+            if BARE_SECRET_KEYS.iter().any(|k| *k == key) {
+                let val = raw_val
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !val.is_empty() && !matches!(val, "null" | "~" | "false" | "true") {
+                    return Some(
+                        "clé secrète en clair détectée (utilisez *_env au lieu d'une valeur brute, D010)",
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+fn has_embedded_url_credentials(line: &str) -> bool {
+    let Some(scheme_pos) = line.find("://") else {
+        return false;
+    };
+    let after = line.get(scheme_pos.saturating_add(3)..).unwrap_or("");
+    let authority = after
+        .split(['/', ' ', '"', '\'', '\t'])
+        .next()
+        .unwrap_or("");
+    let Some((userinfo, host)) = authority.split_once('@') else {
+        return false;
+    };
+    if host.is_empty() {
+        return false;
+    }
+    let Some((_, pass)) = userinfo.split_once(':') else {
+        return false;
+    };
+    let clean = pass.trim();
+    !clean.is_empty() && !clean.starts_with("${")
+}
+
+/// Analyse, valide (liste blanche + zéro-secret D010 + parseurs canoniques) et prépare le diff
+/// d'un ou plusieurs fichiers `.yaml` importés depuis l'UI Projets & Setup (`trimtab-I-0008`).
+pub fn parse_and_validate_yaml_import(
+    files: &BTreeMap<String, String>,
+    existing_pack: Option<&LoadedPack>,
+    target_pack_dir: &Path,
+) -> YamlImportPreview {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let mut accepted_files = BTreeMap::new();
+    let mut diffs = Vec::new();
+    let mut parsed_map = serde_json::Map::new();
+
+    if files.is_empty() {
+        errors.push("aucun fichier YAML fourni".to_string());
+    }
+
+    for (raw_name, content) in files {
+        let file_name = Path::new(raw_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(raw_name.as_str())
+            .trim();
+        if !is_allowed_pack_file(file_name) {
+            errors.push(format!(
+                "fichier '{raw_name}' non autorisé dans un pack Trimtab (autorisés : {})",
+                crate::pack::ALLOWED_PACK_FILES.join(", ")
+            ));
+            continue;
+        }
+        if content.len() > 1024 * 1024 {
+            errors.push(format!("fichier '{file_name}' trop volumineux (> 1 Mo)"));
+            continue;
+        }
+        if let Some(reason) = detect_inline_yaml_secret(content) {
+            errors.push(format!("{file_name} : {reason}"));
+            continue;
+        }
+
+        let parse_res: Result<(), String> = match file_name {
+            "pack.yaml" => serde_yaml_ng::from_str::<PackManifest>(content)
+                .map_err(|e| format!("pack.yaml invalide : {e}"))
+                .and_then(|manifest| {
+                    if manifest.version != 1 {
+                        return Err(format!(
+                            "pack.yaml : version {} non supportée (attendu : 1)",
+                            manifest.version
+                        ));
+                    }
+                    if let Ok(v) = serde_json::to_value(&manifest) {
+                        parsed_map.insert("manifest".to_string(), v);
+                    }
+                    Ok(())
+                }),
+            "protocols.yaml" => ProtocolSpec::parse_str(content, Path::new("protocols.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|proto| {
+                    let profiles: serde_json::Map<String, serde_json::Value> = proto
+                        .profiles_matrix()
+                        .into_iter()
+                        .map(|(k, req)| (k, serde_json::json!({ "required_gates": req })))
+                        .collect();
+                    let gates: Vec<&GateDef> = proto.gates.values().collect();
+                    parsed_map.insert(
+                        "protocol".to_string(),
+                        serde_json::json!({
+                            "id": proto.id,
+                            "states": proto.states,
+                            "profiles": profiles,
+                            "gates": gates
+                        }),
+                    );
+                }),
+            "rules.yaml" => RulesSpec::parse_str(content, Path::new("rules.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|spec| {
+                    if let Ok(v) = serde_json::to_value(&spec.rules) {
+                        parsed_map.insert("rules".to_string(), v);
+                    }
+                }),
+            "repos.yaml" => ReposSpec::parse_str(content, Path::new("repos.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|spec| {
+                    if let Ok(v) = serde_json::to_value(&spec.repositories) {
+                        parsed_map.insert("repos".to_string(), v);
+                    }
+                }),
+            "resources.yaml" => ResourcesSpec::parse_str(content, Path::new("resources.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|spec| {
+                    if let Ok(v) = serde_json::to_value(&spec) {
+                        parsed_map.insert("resources".to_string(), v);
+                    }
+                }),
+            "inference.yaml" => InferenceSpec::parse_str(content, Path::new("inference.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|spec| {
+                    if let Ok(v) = serde_json::to_value(&spec) {
+                        parsed_map.insert("inference".to_string(), v);
+                    }
+                }),
+            "design.yaml" => {
+                DesignSpec::parse_str(target_pack_dir, content, Path::new("design.yaml"))
+                    .map_err(|e| e.to_string())
+                    .map(|spec| {
+                        parsed_map.insert(
+                            "design".to_string(),
+                            serde_json::json!({
+                                "enabled": spec.enabled,
+                                "read_only": spec.read_only
+                            }),
+                        );
+                    })
+            }
+            "exec.yaml" => ExecSpec::parse_str(content, Path::new("exec.yaml"))
+                .map_err(|e| e.to_string())
+                .map(|spec| {
+                    parsed_map.insert(
+                        "exec".to_string(),
+                        serde_json::json!({
+                            "enabled": spec.enabled,
+                            "targets_count": spec.targets.len()
+                        }),
+                    );
+                }),
+            _ => Err(format!("fichier non supporté : {file_name}")),
+        };
+
+        match parse_res {
+            Ok(()) => {
+                let prev = existing_pack
+                    .and_then(|p| std::fs::read_to_string(p.source_dir.join(file_name)).ok());
+                diffs.push(compute_yaml_diff(file_name, prev.as_deref(), content));
+                accepted_files.insert(file_name.to_string(), content.clone());
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+
+    if let Some(pack) = existing_pack {
+        if !pack.source.is_editable() {
+            warnings.push(format!(
+                "le projet '{}' est monté en lecture seule (/config/packs:ro) : activez d'abord l'overlay éditable avant d'enregistrer",
+                pack.project_id
+            ));
+        }
+    }
+
+    YamlImportPreview {
+        valid: errors.is_empty(),
+        errors,
+        warnings,
+        accepted_files,
+        diffs,
+        parsed: serde_json::Value::Object(parsed_map),
+    }
+}
+
+fn compute_yaml_diff(file_name: &str, before: Option<&str>, after: &str) -> YamlImportFileDiff {
+    let after_lines: Vec<&str> = after.lines().collect();
+    let Some(prev) = before else {
+        return YamlImportFileDiff {
+            file_name: file_name.to_string(),
+            status: "added",
+            lines_before: 0,
+            lines_after: after_lines.len(),
+            lines_added: after_lines.len(),
+            lines_removed: 0,
+        };
+    };
+    if prev == after {
+        return YamlImportFileDiff {
+            file_name: file_name.to_string(),
+            status: "unchanged",
+            lines_before: prev.lines().count(),
+            lines_after: after_lines.len(),
+            lines_added: 0,
+            lines_removed: 0,
+        };
+    }
+    let before_lines: Vec<&str> = prev.lines().collect();
+    let before_set: std::collections::BTreeSet<&str> = before_lines.iter().copied().collect();
+    let after_set: std::collections::BTreeSet<&str> = after_lines.iter().copied().collect();
+    let lines_added = after_lines
+        .iter()
+        .filter(|l| !before_set.contains(*l))
+        .count();
+    let lines_removed = before_lines
+        .iter()
+        .filter(|l| !after_set.contains(*l))
+        .count();
+    YamlImportFileDiff {
+        file_name: file_name.to_string(),
+        status: "modified",
+        lines_before: before_lines.len(),
+        lines_after: after_lines.len(),
+        lines_added,
+        lines_removed,
+    }
 }
 
 fn default_protocol_preset() -> String {
@@ -266,6 +617,21 @@ pub fn validate_and_render_draft(
     }
 
     // 2. pack.yaml
+    let mut pack_files_obj = serde_json::json!({
+        "protocols": "protocols.yaml",
+        "rules": "rules.yaml",
+        "inference": "inference.yaml",
+        "repos": "repos.yaml",
+        "resources": "resources.yaml"
+    });
+    if let Some(map) = pack_files_obj.as_object_mut() {
+        if draft.raw_yaml_files.contains_key("design.yaml") {
+            map.insert("design".to_string(), serde_json::json!("design.yaml"));
+        }
+        if draft.raw_yaml_files.contains_key("exec.yaml") {
+            map.insert("exec".to_string(), serde_json::json!("exec.yaml"));
+        }
+    }
     let pack_yaml_obj = serde_json::json!({
         "version": 1,
         "id": format!("{project_id}-v1"),
@@ -273,13 +639,7 @@ pub fn validate_and_render_draft(
         "name": name,
         "description": draft.description.trim(),
         "vaults": draft.vaults,
-        "files": {
-            "protocols": "protocols.yaml",
-            "rules": "rules.yaml",
-            "inference": "inference.yaml",
-            "repos": "repos.yaml",
-            "resources": "resources.yaml"
-        }
+        "files": pack_files_obj
     });
     match serde_yaml_ng::to_string(&pack_yaml_obj) {
         Ok(s) => {
@@ -406,6 +766,18 @@ pub fn validate_and_render_draft(
         Err(e) => errors.push(format!("erreur sérialisation inference.yaml : {e}")),
     }
 
+    // 8. Surcharges YAML brutes importées (glisser-déposer / sélecteur / collage, `trimtab-I-0008`).
+    if !draft.raw_yaml_files.is_empty() {
+        let preview = parse_and_validate_yaml_import(&draft.raw_yaml_files, None, target_pack_dir);
+        errors.extend(preview.errors);
+        warnings.extend(preview.warnings);
+        for (fname, content) in preview.accepted_files {
+            // Pour `pack.yaml`, on conserve le `project_id` et `files` générés si l'utilisateur
+            // n'a importé que des fichiers secondaires ; si `pack.yaml` brut est fourni, il prime.
+            files.insert(fname, content);
+        }
+    }
+
     let valid = errors.is_empty();
     let rendered = if valid {
         Some(RenderedPackFiles {
@@ -448,8 +820,13 @@ pub fn write_project_pack_to_data_dir(
         std::fs::rename(&tmp, &dest)?;
     }
 
+    let was_overlay = target_dir.join(OVERLAY_MARKER_FILE).is_file();
     let mut loaded = LoadedPack::load_from_dir(&target_dir)?;
-    loaded.source = PackSource::DataWritable;
+    loaded.source = if was_overlay {
+        PackSource::DataOverlay
+    } else {
+        PackSource::DataWritable
+    };
     Ok((loaded, rendered.warnings))
 }
 

@@ -2,6 +2,33 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.11.0] — 2026-12-14
+
+### Ajouté
+- **Pack d'améliorations terrain v1.11.0 (D021 — sobriété MCP, cycle de vie étendu, réindexation maîtrisée, overlay & import YAML, découverte `llama.cpp`)** :
+  - **Sobriété & pertinence du contexte MCP (Lot 1)** :
+    - `list_tasks` (MCP, API HTTP et CLI) passe en **mode résumé compact par défaut** (`TaskSummary` sans `description`, enrichi de `open_waits_count`), avec `detail: "full"` / `include_description: true` (ou `--full` en CLI) pour la vue intégrale.
+    - `get_task_context` remonte toujours les règles actives du pack : support des wildcards `stages: ["*"]` / `profiles: ["*"]` et `always: true` dans `rules.yaml`, évaluation de `previous_state` sur les tâches en pause/attente, et remontée des règles `must` globales sur les tâches en triage/clôture.
+    - Enrichissement `context_bundle` filtré par profil et domaines : aucun symbole code injecté sur les tâches purement documentaires / pilotage, filtrage ciblé par `repo_id` / langage, seuil minimal de similarité cosinus sur les hits Qdrant (`0.25`), et options explicites `include_code` / `include_vault`.
+  - **Cycle de vie des tâches, sessions & attentes humaines (Lot 2 — migration `0007_v1_10_lifecycle.sql`)** :
+    - Reprise propre et auditée d'une tâche à session morte : `claim_task` accepte `takeover: true` avec `takeover_reason` obligatoire et `expected_version` exacte (événement d'audit dédié `task_taken_over`).
+    - Contrôle d'ownership durci et homogène sur tous les champs d'`amend_task` (normalisation `session_id`, schéma MCP complété avec `domains`, `git_branch`, `base_commit`, message d'erreur enrichi avec la session appelante reçue, tests de non-régression sur chaque champ).
+    - Issue `rejected` sur les attentes utilisateur (`POST .../waits/{id}/reject`, outil MCP `reject_wait`, CLI `wait reject`, bouton « Refuser » dans l'UI), protégée par D010 (`human` obligatoire si `blocking`), reprise automatique vers `previous_state` et exposition des refus récents dans `get_task_context.recent_wait_outcomes`.
+    - Annulation / doublon de cartes : nouvel état terminal `annulee` avec `close_reason` (`completed | cancelled | duplicate | obsolete`) et `duplicate_of`, accessible depuis tout état non terminal sans portes techniques (`POST .../tasks/{id}/cancel`, outil MCP `cancel_task`, CLI `task cancel`, bouton « Annuler » dans l'UI).
+    - Profils de rigueur extensibles déclaratifs définis dans `protocols.yaml` (`tasks.profile` relâché en SQLite), avec ajout natif des profils sans code `doc` et `pilotage` dans les packs par défaut et gabarits.
+  - **Stabilité `graph_reindex` & ergonomie des packs (Lot 3 + `trimtab-I-0008`)** :
+    - Maîtrise au démarrage : le planificateur ne tire plus immédiatement au boot (`reindex_on_boot: false` par défaut).
+    - Pré-contrôle `git ls-remote` sur `HEAD` + empreinte des filtres `ignore_patterns` avant tout clone : les dépôts inchangés sont court-circuités sans clone ni parsing (`skipped_unchanged: true`, contournable avec `force: true`).
+    - Purge des curseurs orphelins des dépôts retirés de `repos.yaml`, tolérance explicite des dépôts `codegraph.optional: true`, et métriques Prometheus par dépôt (`trimtab_reindex_repo_last_success_timestamp`, `trimtab_reindex_repo_errors_total`).
+    - Administration sécurisée des packs (rôle `human`, D010) : `POST /v1/admin/packs/reload?dry_run=true` avec diff SHA-256, mode overlay explicite `POST .../pack/promote-overlay` / `DELETE .../pack/overlay` (sans modifier `/config/packs:ro`), endpoints granulaires `GET/PUT .../pack/files/{file}` avec validation complète avant écriture atomique + reload immédiat, signal `SIGHUP` et commande CLI `trimtab reload-packs`.
+    - **Import direct de fichiers `.yaml` dans l'UI Projets & Setup (`trimtab-I-0008`)** : glisser-déposer, sélecteur de fichiers ou dossier `pack/`, ou collage YAML avec validation live (`POST /v1/admin/projects/parse-yaml` + `POST /v1/admin/projects/validate`), contrôle zéro-secret D010, aperçu/diff ligne à ligne et persistance atomique dans `/data/packs/<project_id>` (+ boutons UI « Activer overlay » / « Revenir :ro »).
+    - **Découverte modèles `llama.cpp` / OpenAI-compatible (`/v1/models`, `trimtab-I-0008`)** : presets `llamacpp` et `openai_compat` ajoutés dans l'assistant UI et `GET /v1/admin/inference/discover`, avec repli automatique sur `GET /v1/models` lorsque `/api/v1/models` (LM Studio) répond `404`/`405`/`501`.
+  - **Catalogue MCP** : **48 outils** au total (+`cancel_task`, +`reject_wait`).
+  - **Essais** : lot `tests/lot19_v1_10_field_improvements.rs` (couverture complète Lots 1, 2, 3, import YAML zéro-secret, découverte `llama.cpp` et cycle sauvegarde/restauration JSON).
+
+### Corrigé
+- **Transport Git sans prompt OS (`src/forge/transport.rs`)** : ajout de `GCM_INTERACTIVE=never` et `-c credential.helper=` dans `apply_git_http_auth` afin d'empêcher tout prompt interactif (notamment Git Credential Manager sous Windows) et toute fuite accidentelle du trousseau système (D010).
+
 ## [1.10.0] — 2026-12-13
 
 ### Ajouté

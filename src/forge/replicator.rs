@@ -621,6 +621,7 @@ impl ForgeEngine {
                     clone_url: repo.source.clone_url.clone(),
                     branch,
                     auth_token_env: repo.source.token_env.clone(),
+                    optional: repo.codegraph.optional,
                 },
             )
             .is_ok()

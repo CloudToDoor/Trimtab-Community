@@ -186,6 +186,8 @@ fn git_http_username(clone_url: &str, provider: Option<GitProviderKind>) -> &'st
 }
 
 /// Injecte l'en-tête Git Smart HTTP Basic sans passer par un prompt interactif ni exposer le jeton.
+/// Désactive également tout gestionnaire d'identifiants OS (`credential.helper=` + `GCM_INTERACTIVE=never`)
+/// afin d'empêcher tout prompt graphique (Windows GCM) ou fuite de trousseau local (D010).
 pub fn apply_git_http_auth(
     cmd: &mut Command,
     clone_url: &str,
@@ -193,6 +195,8 @@ pub fn apply_git_http_auth(
     token: Option<&str>,
 ) {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.env("GCM_INTERACTIVE", "never");
+    cmd.arg("-c").arg("credential.helper=");
     if let Some(tok) = token {
         if let Some(header_cfg) = git_http_basic_auth_header(clone_url, provider, tok) {
             cmd.arg("-c").arg(header_cfg);

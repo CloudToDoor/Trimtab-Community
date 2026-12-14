@@ -26,12 +26,13 @@ const LOAD_TIMEOUT_MIN_MS: u64 = 90_000;
 /// Délai court pour la découverte live (`GET /api/v1/models`, `/api/tags`, `/api/ps`).
 const DISCOVERY_TIMEOUT_MS: u64 = 5_000;
 
-/// Type de serveur local géré par le cycle de vie Trimtab.
+/// Type de serveur local géré par le cycle de vie ou la découverte Trimtab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalServerKind {
     LmStudio,
     Ollama,
+    OpenaiCompat,
 }
 
 impl LocalServerKind {
@@ -39,6 +40,7 @@ impl LocalServerKind {
         match self {
             Self::LmStudio => "lmstudio",
             Self::Ollama => "ollama",
+            Self::OpenaiCompat => "openai_compat",
         }
     }
 }
@@ -152,6 +154,18 @@ pub fn ollama_api_base(base_url: &str) -> String {
     }
 }
 
+/// Normalise la base OpenAI-compatible (`/v1`, utilisée par `llama.cpp`, vLLM, LocalAI, OpenRouter…).
+pub fn openai_compat_v1_base(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/api/v1") {
+        format!("{prefix}/v1")
+    } else if trimmed.ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
 /// Vérifie et charge automatiquement le modèle configuré si `profile.auto_manage_models == true`.
 /// No-op immédiat (`Ok(None)`) lorsque `auto_manage_models == false` (respect des serveurs partagés).
 pub async fn ensure_model_loaded(
@@ -207,6 +221,13 @@ pub async fn ensure_model_loaded_with_options(
     let lock_key = match server_kind {
         LocalServerKind::LmStudio => format!("lmstudio:{}", lmstudio_api_v1_base(base_url)),
         LocalServerKind::Ollama => format!("ollama:{}", ollama_api_base(base_url)),
+        LocalServerKind::OpenaiCompat => {
+            return Err(InferenceError::LifecycleUnsupported(format!(
+                "protocole '{}' (preset '{}') — la découverte /v1/models est supportée, mais le chargement VRAM dynamique nécessite LM Studio v1 ou Ollama",
+                profile.protocol.as_str(),
+                profile.preset
+            )));
+        }
     };
     let mutex = lock_for_endpoint(&lock_key);
     let _guard = mutex.lock().await;
@@ -240,6 +261,10 @@ pub async fn ensure_model_loaded_with_options(
             )
             .await
         }
+        LocalServerKind::OpenaiCompat => Err(InferenceError::LifecycleUnsupported(
+            "chargement dynamique VRAM non supporté par un endpoint OpenAI-compatible seul"
+                .to_string(),
+        )),
     }
 }
 
@@ -252,6 +277,11 @@ pub async fn discover_models_for_profile(
             Some(LocalServerKind::LmStudio)
         } else if profile.protocol == InferenceProtocol::Ollama {
             Some(LocalServerKind::Ollama)
+        } else if matches!(
+            profile.protocol,
+            InferenceProtocol::OpenaiCompat | InferenceProtocol::OpenaiResponses
+        ) {
+            Some(LocalServerKind::OpenaiCompat)
         } else {
             None
         }
@@ -289,6 +319,7 @@ pub async fn discover_server_models(
     let res = match kind {
         LocalServerKind::LmStudio => fetch_lmstudio_models(&http, base_url, api_key).await,
         LocalServerKind::Ollama => fetch_ollama_models(&http, base_url).await,
+        LocalServerKind::OpenaiCompat => fetch_openai_compat_models(&http, base_url, api_key).await,
     };
 
     match res {
@@ -606,6 +637,10 @@ async fn fetch_lmstudio_models(
     }
     let resp = req.send().await?;
     let status = resp.status();
+    if status.as_u16() == 404 || status.as_u16() == 405 || status.as_u16() == 501 {
+        // Repli automatique sur GET /v1/models pour llama.cpp / vLLM / serveurs OpenAI-compatibles.
+        return fetch_openai_compat_models(http, base_url, api_key).await;
+    }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         return Err(InferenceError::RemoteStatus {
@@ -615,6 +650,90 @@ async fn fetch_lmstudio_models(
     }
     let raw: Value = resp.json().await?;
     Ok(parse_lmstudio_models_json(&raw))
+}
+
+async fn fetch_openai_compat_models(
+    http: &Client,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<Vec<DiscoveredModel>, InferenceError> {
+    let url = format!("{}/models", openai_compat_v1_base(base_url));
+    let mut req = http.get(&url);
+    if let Some(tok) = api_key {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(InferenceError::RemoteStatus {
+            status: status.as_u16(),
+            body: body.chars().take(240).collect(),
+        });
+    }
+    let raw: Value = resp.json().await?;
+    Ok(parse_openai_models_json(&raw))
+}
+
+/// Parse la réponse JSON de `GET /v1/models` (OpenAI-compatible, `llama.cpp`, vLLM, LocalAI).
+pub fn parse_openai_models_json(raw: &Value) -> Vec<DiscoveredModel> {
+    let arr_opt = raw
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| raw.get("models").and_then(Value::as_array))
+        .or_else(|| raw.as_array());
+    let Some(arr) = arr_opt else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("model").and_then(Value::as_str))
+            .or_else(|| item.get("name").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() {
+            continue;
+        }
+        let lower = id.to_ascii_lowercase();
+        let model_type = if lower.contains("embed")
+            || lower.contains("bge-")
+            || lower.contains("nomic")
+            || lower.contains("e5-")
+            || lower.contains("gte-")
+        {
+            "embeddings".to_string()
+        } else {
+            "llm".to_string()
+        };
+        let max_context_length = item
+            .get("meta")
+            .and_then(|m| m.get("n_ctx_train"))
+            .and_then(Value::as_u64)
+            .or_else(|| item.get("max_context_length").and_then(Value::as_u64))
+            .and_then(|v| u32::try_from(v).ok());
+        let size_bytes = item
+            .get("meta")
+            .and_then(|m| m.get("size"))
+            .and_then(Value::as_u64);
+        out.push(DiscoveredModel {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            model_type,
+            loaded: true,
+            loaded_instances: vec![LoadedModelInstance {
+                instance_id: id.to_string(),
+                model_key: id.to_string(),
+                context_length: max_context_length,
+            }],
+            size_bytes,
+            max_context_length,
+        });
+    }
+    out
 }
 
 /// Parse la réponse JSON de `GET /api/v1/models` (LM Studio REST API v1).

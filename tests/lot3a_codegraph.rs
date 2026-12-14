@@ -108,6 +108,7 @@ fn ephemeral_git_clone_incremental_reindex_and_cleanup() {
         clone_url,
         branch: None,
         auth_token_env: None,
+        optional: false,
     };
 
     // 1er passage : 3 fichiers indexés + nettoyage complet de work_dir (D012)

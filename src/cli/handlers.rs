@@ -5,10 +5,10 @@ use clap::Subcommand;
 use crate::cli::bootstrap::{render_bootstrap_markdown, write_bootstrap_files, BootstrapTarget};
 use crate::codegraph::CodeGraphEngine;
 use crate::domain::{
-    ActorContext, AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, EvidenceKind,
-    EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd, PromoteInboxCmd, ProtocolEngine,
-    PushUrgentCmd, RecordEvidenceCmd, ReleaseTaskCmd, ResolveWaitCmd, RigourProfile, TaskState,
-    TransitionTaskCmd, WaitKind,
+    ActorContext, AmendTaskCmd, CancelTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CloseReason,
+    CreateTaskCmd, EvidenceKind, EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd,
+    PromoteInboxCmd, ProtocolEngine, PushUrgentCmd, RecordEvidenceCmd, RejectWaitCmd,
+    ReleaseTaskCmd, ResolveWaitCmd, RigourProfile, TaskState, TransitionTaskCmd, WaitKind,
 };
 
 #[derive(Debug, Subcommand)]
@@ -28,7 +28,7 @@ pub enum TaskSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// Liste les tâches d'un projet.
+    /// Liste les tâches d'un projet (mode résumé par défaut, `--full` pour les descriptions).
     List {
         #[arg(long, default_value = "default")]
         project: String,
@@ -36,6 +36,8 @@ pub enum TaskSubcommand {
         state: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        #[arg(long)]
+        full: bool,
         #[arg(long)]
         json: bool,
     },
@@ -47,7 +49,7 @@ pub enum TaskSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// Revendique une tâche pour une session.
+    /// Revendique une tâche pour une session (`--takeover --reason` pour reprendre une session morte).
     Claim {
         #[arg(long, default_value = "default")]
         project: String,
@@ -56,6 +58,10 @@ pub enum TaskSubcommand {
         version: i64,
         #[arg(long)]
         session: String,
+        #[arg(long)]
+        takeover: bool,
+        #[arg(long)]
+        reason: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -66,6 +72,24 @@ pub enum TaskSubcommand {
         task_id: String,
         #[arg(long)]
         version: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Annule une tâche ou la marque comme doublon (état terminal `annulee`, D021).
+    Cancel {
+        #[arg(long, default_value = "default")]
+        project: String,
+        task_id: String,
+        #[arg(long)]
+        version: i64,
+        #[arg(long, default_value = "cancelled")]
+        close_reason: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+        #[arg(long)]
+        duplicate_of: Option<String>,
+        #[arg(long)]
+        as_human: bool,
         #[arg(long)]
         json: bool,
     },
@@ -175,6 +199,18 @@ pub enum WaitSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Refuse une attente utilisateur avec motif (`--as-human` requis si bloquante, D010/D021).
+    Reject {
+        #[arg(long, default_value = "default")]
+        project: String,
+        wait_id: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        as_human: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -276,27 +312,54 @@ pub fn handle_task_cmd(
             project,
             state,
             limit,
+            full,
             json,
         } => {
             let state_filter = match state {
                 Some(raw) => Some(parse_state(&raw)?),
                 None => None,
             };
-            let tasks = engine.list_tasks(&project, state_filter, limit)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&tasks)?);
-            } else if tasks.is_empty() {
-                println!("Aucune tâche dans le projet '{project}'.");
+            if full {
+                let tasks = engine.list_tasks(&project, state_filter, limit)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&tasks)?);
+                } else if tasks.is_empty() {
+                    println!("Aucune tâche dans le projet '{project}'.");
+                } else {
+                    for t in tasks {
+                        println!(
+                            "{} [{} | {} | v{}] {}",
+                            t.id,
+                            t.state.as_str(),
+                            t.profile.as_str(),
+                            t.version,
+                            t.title
+                        );
+                    }
+                }
             } else {
-                for t in tasks {
-                    println!(
-                        "{} [{} | {} | v{}] {}",
-                        t.id,
-                        t.state.as_str(),
-                        t.profile.as_str(),
-                        t.version,
-                        t.title
-                    );
+                let tasks = engine.list_tasks_summary(&project, state_filter, limit)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&tasks)?);
+                } else if tasks.is_empty() {
+                    println!("Aucune tâche dans le projet '{project}'.");
+                } else {
+                    for t in tasks {
+                        let waits_tag = if t.open_waits_count > 0 {
+                            format!(" | {} attente(s)", t.open_waits_count)
+                        } else {
+                            String::new()
+                        };
+                        println!(
+                            "{} [{} | {} | v{}{}] {}",
+                            t.id,
+                            t.state.as_str(),
+                            t.profile.as_str(),
+                            t.version,
+                            waits_tag,
+                            t.title
+                        );
+                    }
                 }
             }
             Ok(())
@@ -327,6 +390,8 @@ pub fn handle_task_cmd(
             task_id,
             version,
             session,
+            takeover,
+            reason,
             json,
         } => {
             let task = engine.claim_task(
@@ -336,6 +401,8 @@ pub fn handle_task_cmd(
                     task_id,
                     expected_version: version,
                     session_id: session,
+                    takeover,
+                    takeover_reason: reason,
                 },
             )?;
             print_val(&task, json, |t| {
@@ -361,6 +428,46 @@ pub fn handle_task_cmd(
             )?;
             print_val(&task, json, |t| {
                 format!("Tâche libérée : {} (v{})", t.id, t.version)
+            })
+        }
+        TaskSubcommand::Cancel {
+            project,
+            task_id,
+            version,
+            close_reason,
+            reason,
+            duplicate_of,
+            as_human,
+            json,
+        } => {
+            reject_cli_human_bypass_if_oidc(oidc_enabled, as_human)?;
+            let eff = if as_human {
+                ActorContext::human(&actor.actor)
+            } else {
+                actor.clone()
+            };
+            let parsed_reason = CloseReason::from_str_slug(&close_reason).ok_or_else(|| {
+                format!("close_reason inconnu : '{close_reason}' (cancelled, duplicate, obsolete)")
+            })?;
+            let task = engine.cancel_task(
+                &eff,
+                CancelTaskCmd {
+                    project_id: project,
+                    task_id,
+                    expected_version: version,
+                    close_reason: parsed_reason,
+                    reason,
+                    duplicate_of,
+                },
+            )?;
+            print_val(&task, json, |t| {
+                format!(
+                    "Tâche annulée : {} [{} | {:?} | v{}]",
+                    t.id,
+                    t.state.as_str(),
+                    t.close_reason,
+                    t.version
+                )
             })
         }
         TaskSubcommand::Amend {
@@ -583,6 +690,29 @@ pub fn handle_wait_cmd(
                 },
             )?;
             print_val(&wait, json, |w| format!("Attente résolue : {}", w.id))
+        }
+        WaitSubcommand::Reject {
+            project,
+            wait_id,
+            reason,
+            as_human,
+            json,
+        } => {
+            reject_cli_human_bypass_if_oidc(oidc_enabled, as_human)?;
+            let effective = if as_human {
+                ActorContext::human(&actor.actor)
+            } else {
+                actor.clone()
+            };
+            let wait = engine.reject_wait(
+                &effective,
+                RejectWaitCmd {
+                    project_id: project,
+                    wait_id,
+                    reason,
+                },
+            )?;
+            print_val(&wait, json, |w| format!("Attente refusée : {}", w.id))
         }
     }
 }

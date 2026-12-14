@@ -17,6 +17,7 @@ const MIGRATION_0003: &str = include_str!("../../migrations/0003_visualizer_v14.
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_exec_runs.sql");
 const MIGRATION_0005: &str = include_str!("../../migrations/0005_licensing_reports.sql");
 const MIGRATION_0006: &str = include_str!("../../migrations/0006_reindex_jobs.sql");
+const MIGRATION_0007: &str = include_str!("../../migrations/0007_v1_10_lifecycle.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -266,7 +267,7 @@ impl Database {
         Ok(ProjectMetrics {
             tasks_total: count_q("SELECT COUNT(1) FROM tasks WHERE project_id = ?1")?,
             tasks_active: count_q(
-                "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state NOT IN ('suspendue', 'clos')",
+                "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state NOT IN ('suspendue', 'clos', 'annulee')",
             )?,
             tasks_suspended: count_q(
                 "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state = 'suspendue'",
@@ -617,28 +618,50 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         );",
     )?;
 
-    let migrations: &[(&str, &str)] = &[
-        ("0001_init", MIGRATION_0001),
-        ("0002_radar", MIGRATION_0002),
-        ("0003_visualizer_v14", MIGRATION_0003),
-        ("0004_exec_runs", MIGRATION_0004),
-        ("0005_licensing_reports", MIGRATION_0005),
-        ("0006_reindex_jobs", MIGRATION_0006),
+    let migrations: &[(&str, &str, bool)] = &[
+        ("0001_init", MIGRATION_0001, false),
+        ("0002_radar", MIGRATION_0002, false),
+        ("0003_visualizer_v14", MIGRATION_0003, false),
+        ("0004_exec_runs", MIGRATION_0004, false),
+        ("0005_licensing_reports", MIGRATION_0005, false),
+        ("0006_reindex_jobs", MIGRATION_0006, false),
+        ("0007_v1_10_lifecycle", MIGRATION_0007, true),
     ];
-    for (version, sql) in migrations {
+    for &(version, sql, needs_fk_off) in migrations {
         let exists: i64 = conn.query_row(
             "SELECT COUNT(1) FROM schema_migrations WHERE version = ?1",
             [version],
             |row| row.get(0),
         )?;
         if exists == 0 {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version) VALUES (?1)",
-                [version],
-            )?;
-            tx.commit()?;
+            if needs_fk_off {
+                conn.pragma_update(None, "foreign_keys", "OFF")?;
+            }
+            let result = (|| -> Result<(), StorageError> {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(sql)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?1)",
+                    [version],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if needs_fk_off {
+                conn.pragma_update(None, "foreign_keys", "ON")?;
+            }
+            result?;
+            if needs_fk_off {
+                let violations: i64 =
+                    conn.query_row("SELECT COUNT(1) FROM pragma_foreign_key_check", [], |row| {
+                        row.get(0)
+                    })?;
+                if violations > 0 {
+                    return Err(StorageError::Backup(format!(
+                        "violation d'intégrité référentielle après migration {version} ({violations} ligne(s))"
+                    )));
+                }
+            }
         }
     }
 
@@ -784,6 +807,7 @@ mod tests {
                 "0004_exec_runs".to_string(),
                 "0005_licensing_reports".to_string(),
                 "0006_reindex_jobs".to_string(),
+                "0007_v1_10_lifecycle".to_string(),
             ]
         );
     }

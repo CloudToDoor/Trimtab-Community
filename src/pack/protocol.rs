@@ -45,7 +45,7 @@ struct RawProtocolFile {
 struct RawProtocolBody {
     id: String,
     states: Vec<TaskState>,
-    profiles: BTreeMap<RigourProfile, RawProfileSpec>,
+    profiles: BTreeMap<String, RawProfileSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,14 +54,16 @@ struct RawProfileSpec {
     required_gates: BTreeMap<String, Vec<String>>,
 }
 
-/// Spécification de protocole validée et indexée pour des lookups sans allocation (D015).
+/// Spécification de protocole validée et indexée (profils extensibles déclaratifs, D021 A6=a).
 #[derive(Debug, Clone, Serialize)]
 pub struct ProtocolSpec {
     pub id: String,
     pub states: BTreeSet<TaskState>,
+    #[serde(default)]
+    pub profiles: BTreeSet<String>,
     pub gates: BTreeMap<String, GateDef>,
     #[serde(skip)]
-    transition_gates: BTreeMap<(RigourProfile, TaskState, TaskState), Vec<String>>,
+    transition_gates: BTreeMap<(String, TaskState, TaskState), Vec<String>>,
 }
 
 impl ProtocolSpec {
@@ -126,8 +128,16 @@ impl ProtocolSpec {
             gates.insert(gate.id.clone(), gate);
         }
 
+        let mut profiles = BTreeSet::new();
         let mut transition_gates = BTreeMap::new();
-        for (profile, profile_spec) in raw.protocol.profiles {
+        for (raw_profile, profile_spec) in raw.protocol.profiles {
+            let parsed_profile = RigourProfile::from_str_slug(&raw_profile).ok_or_else(|| {
+                PackError::InvalidProtocol(format!(
+                    "identifiant de profil invalide dans protocols.yaml : '{raw_profile}'"
+                ))
+            })?;
+            let slug = parsed_profile.as_str().to_string();
+            profiles.insert(slug.clone());
             for (transition_key, gate_ids) in profile_spec.required_gates {
                 let (from, to) = parse_transition_key(&transition_key)?;
                 if !states.contains(&from) || !states.contains(&to) {
@@ -144,27 +154,40 @@ impl ProtocolSpec {
                         )));
                     }
                 }
-                transition_gates.insert((profile, from, to), gate_ids);
+                transition_gates.insert((slug.clone(), from, to), gate_ids);
             }
         }
 
         Ok(Self {
             id: raw.protocol.id,
             states,
+            profiles,
             gates,
             transition_gates,
         })
     }
 
-    /// Renvoie la tranche de portes requises pour `(profile, from -> to)` sans allouer.
+    /// Vrai si le profil est déclaré dans `protocols.yaml` (ou profil intégré de Trimtab).
+    pub fn accepts_profile(&self, profile: &RigourProfile) -> bool {
+        profile.is_builtin() || self.profiles.contains(profile.as_str())
+    }
+
+    /// Identifiants des profils déclarés dans le pack (pour les messages d'erreur).
+    pub fn profile_ids_joined(&self) -> String {
+        let mut all: BTreeSet<&str> = self.profiles.iter().map(String::as_str).collect();
+        all.extend(["leger", "standard", "critique", "doc", "pilotage"]);
+        all.into_iter().collect::<Vec<_>>().join(", ")
+    }
+
+    /// Renvoie la tranche de portes requises pour `(profile, from -> to)`.
     pub fn required_gates(
         &self,
-        profile: RigourProfile,
+        profile: &RigourProfile,
         from: TaskState,
         to: TaskState,
     ) -> &[String] {
         self.transition_gates
-            .get(&(profile, from, to))
+            .get(&(profile.as_str().to_string(), from, to))
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
@@ -185,9 +208,12 @@ impl ProtocolSpec {
     /// Matrice sérialisable `profil -> transition -> [gate_ids]` pour l'inspecteur Admin.
     pub fn profiles_matrix(&self) -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
         let mut out: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+        for slug in &self.profiles {
+            out.entry(slug.clone()).or_default();
+        }
         for ((profile, from, to), gates) in &self.transition_gates {
             let key = format!("{}->{}", from.as_str(), to.as_str());
-            out.entry(profile.as_str().to_string())
+            out.entry(profile.clone())
                 .or_default()
                 .insert(key, gates.clone());
         }
@@ -245,7 +271,7 @@ gates: []
         assert_eq!(spec.id, "default-v1");
         assert_eq!(
             spec.required_gates(
-                RigourProfile::Critique,
+                &RigourProfile::Critique,
                 TaskState::Verification,
                 TaskState::Clos
             ),
@@ -255,7 +281,7 @@ gates: []
             ]
         );
         assert!(spec
-            .required_gates(RigourProfile::Leger, TaskState::Plan, TaskState::Execution)
+            .required_gates(&RigourProfile::Leger, TaskState::Plan, TaskState::Execution)
             .is_empty());
     }
 }
