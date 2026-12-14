@@ -8,10 +8,10 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.9.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.9.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.11.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.11.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
-  <img src="https://img.shields.io/badge/MCP-46%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 46 outils">
+  <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
   <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
@@ -87,14 +87,16 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 
 | Capacité | Détails clés |
 |---|---|
-| **1. Noyau Protocole Déterministe** | Machine à états (`triage → plan → execution → verification → clos`), portes vérifiées (`record_evidence`), boîte d'attentes humaine non contournable (`human` vs `agent`), Inbox, interruptions Push/Pop, contexte JSON *Just-In-Time* (JIT). |
+| **1. Noyau Protocole Déterministe** | Machine à états (`triage → plan → execution → verification → clos` + `annulee`, `suspendue`, `en_attente_utilisateur`), profils déclaratifs extensibles (`doc`, `pilotage`, `leger`, `standard`, `critique`), portes vérifiées (`record_evidence`), boîte d'attentes humaine (`resolved` / `rejected`), reprise auditée de session (`takeover`), Inbox, interruptions Push/Pop, contexte JSON *Just-In-Time* (JIT) filtré et `list_tasks` compact par défaut. |
 | **2. Graphe AST & Mémoire Sémantique** | Indexation incrémentale **Tree-sitter 9 langages** (Rust, TS, JS, Python, Go, C, C++, Java, C#) sans bind-mount de dépôt, **Qdrant** scopé par projet, pont **multi-vaults Obsidian**, visualiseur **WebGPU / WebGL2** 2D/3D (UMAP/PCA, communautés Louvain, onde d'impact, dérive Code ↔ Doc). |
-| **3. Conseiller Cognitif & Tech Radar** | Strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées, veille technologique et gestion VRAM **LM Studio / Ollama**. |
+| **3. Conseiller Cognitif & Tech Radar** | Strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées, veille technologique, gestion VRAM **LM Studio / Ollama** et découverte `/v1/models` **`llama.cpp` / OpenAI-compatible**. |
 | **4. Réplication Multi-Forges (9 providers)** | Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git — webhooks HMAC, clones éphémères `tmpfs`, garde-fou anti-force-push sur divergence. |
 | **5. Studio Design Local-First (V1.6.0)** | Façade MCP compacte de **9 outils `design_*`** vers [`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil) (100 % Rust, `wgpu`, fichiers `.op` Git-first), double transport Live HTTP + Headless 0 Mo RAM, `read_only` par défaut. |
 | **6. Exécution Distante Zero Trust (V1.7.0)** | Transport SSH Ed25519 durci (`*_FILE` uniquement, empreinte `known_host_fingerprint` épinglée), 3 classes (`read_only` / `write` / `privileged` `BECOME`), approbation humaine obligatoire avec `command_sha256`, TTL anti-rejeu et masquage anti-fuite des secrets. |
 | **7. Édition, licence & rapport automatique (V1.8.1)** | Éditions `personal` (gratuite) et `commercial`, feature flags liés aux droits de licence, accueil en 4 étapes accepté par un humain, rapport de bug audité (secrets et données d'infrastructure masqués), vérifié et publié avec l'identité GitHub de l'utilisateur ; une faille part uniquement en *Security Advisory* privé. |
-| **8. Réindexation suivie et administrable (V1.9.0)** | La réindexation tourne en tâche de fond sans bloquer le serveur (lots courts, `/healthz` hors verrou), avec un `job_id`, l'avancement en direct (en-tête, détail par dépôt, SSE, `/metrics`, MCP), l'historique des jobs, et une administration auditée : pause, reprise, annulation, fenêtre de nuit, limites, dépôts, branches et fichiers ignorés. |
+| **8. Réindexation suivie, incrémentale et administrable (V1.9.0 / V1.11.0)** | Jobs de fond sans bloquer le serveur (lots courts, `/healthz` hors verrou), `reindex_on_boot: false` par défaut, pré-contrôle `git ls-remote` sur `HEAD` + empreinte des filtres (`skipped_unchanged: true`), tolérance `codegraph.optional: true`, purge des curseurs orphelins, SSE, métriques `/metrics` par dépôt et administration auditée. |
+| **9. Déploiements from scratch durcis (V1.10.0)** | Trois chemins prêts à l'emploi et rejoués en CI ([`deploy/`](deploy/README.md)) : Docker Compose local sans compilation, rôle Ansible distant (HTTPS Caddy optionnel + sauvegarde systemd) et chart Helm Kubernetes (PSA `restricted`, NetworkPolicies), avec image `ghcr.io` (SBOM + provenance) et chart OCI. |
+| **10. Sobriété MCP, cycle de vie étendu & packs à chaud (V1.11.0)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP` et `trimtab reload-packs`. |
 
 ---
 
@@ -402,10 +404,10 @@ curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/semantic-search?q=verific
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/radar/scan -H "Content-Type: application/json" -d '{}'
 ```
 
-**Réindexation suivie et administrable (V1.9.0).** Chaque réindexation est un job de fond : un seul à la fois sur l'instance, lecture et analyse hors verrou sur un nombre borné de fils, écritures en lots courts. Le serveur reste disponible pendant le travail, `/healthz` compris. L'avancement s'affiche dans l'en-tête et dans « Graphe & Vecteurs » (phase, fichiers, durée, ETA, erreurs par dépôt, historique). Dans « Projets & Setup », un administrateur lance, met en pause, reprend ou annule un job, relance un dépôt, planifie une fenêtre de nuit, choisit quand revectoriser après un changement de modèle d'embeddings, règle les limites (cœurs, lots, débit vers le moteur d'embeddings, délai), filtre dépôts, branches et fichiers, teste le moteur d'embeddings et consulte les profils d'inférence actifs. Chaque action est auditée.
+**Réindexation suivie, incrémentale et administrable (V1.9.0 / V1.11.0).** Chaque réindexation est un job de fond : un seul à la fois sur l'instance, lecture et analyse hors verrou sur un nombre borné de fils, écritures en lots courts. Le serveur reste disponible pendant le travail, `/healthz` compris. Depuis la V1.11.0, `reindex_on_boot` vaut `false` par défaut (aucune charge au redémarrage), un pré-contrôle `git ls-remote` sur `HEAD` (combiné à l'empreinte des motifs `ignore_patterns`) court-circuite tout dépôt inchangé sans clonage (`skipped_unchanged: true`, contournable avec `force: true`), les curseurs orphelins des dépôts retirés sont purgés, les dépôts marqués `codegraph.optional: true` n'empêchent pas `last_success`, et `/metrics` expose `trimtab_reindex_repo_last_success_timestamp` et `trimtab_reindex_repo_errors_total`.
 
-### D. Inférence locale LM Studio / Ollama & gestion automatique VRAM (opt-in)
-Trimtab fonctionne 100 % sans LLM (`off`). Pour activer embeddings ou Conseiller avec un serveur local (`http://host.docker.internal:1234/v1` ou `:11434`), activez en option la gestion VRAM anti-OOM dans `packs/<projet>/inference.yaml` :
+### D. Inférence locale LM Studio / Ollama / `llama.cpp` & gestion automatique VRAM (opt-in)
+Trimtab fonctionne 100 % sans LLM (`off`). Pour activer embeddings ou Conseiller avec un serveur local (LM Studio `:1234/v1`, Ollama `:11434`, `llama.cpp` / OpenAI-compatible `:8080/v1` — avec découverte automatique `/v1/models` en repli sur `404` depuis la V1.11.0), activez en option la gestion VRAM anti-OOM dans `packs/<projet>/inference.yaml` :
 ```yaml
 auto_manage_models: true   # défaut false (préserve les serveurs partagés)
 exclusive_vram: true       # décharge les autres instances avant chargement
@@ -463,19 +465,29 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 - **Groupe administrateur** : `TRIMTAB_ADMIN_GROUP` (défaut `administrateur`), lu dans le claim `TRIMTAB_OIDC_GROUPS_CLAIM` (défaut `groups`) ou dans les rôles OIDC. Sans OIDC (poste local), tout humain est administrateur et le rôle (humain ou agent) est déclaré par l'appelant, sans preuve : ce mode convient à un poste mono-utilisateur. La garantie « un humain seulement » (acceptation de l'accueil, feature flags) ne vaut qu'avec OIDC (recette A).
 - **Licence déclarée** (`TRIMTAB_LICENSEE`, `TRIMTAB_LICENSE_ID`, `TRIMTAB_LICENSE_EXPIRES_AT`) : validée au démarrage (une valeur inconnue arrête le serveur, l'échéance est appliquée), mais non vérifiée cryptographiquement en V1.8.1 (`verification: declared`). La licence signée viendra se brancher sur le même trait `LicenseProvider`.
 
+### I. Sobriété MCP, cycle de vie étendu & administration de packs à chaud (V1.11.0)
+- **Sobriété MCP** : `list_tasks` renvoie par défaut un résumé léger (`TaskSummary` sans `description`, avec `open_waits_count` ; `detail: "full"` ou `--full` pour la vue complète). `get_task_context` remonte toujours les règles actives (`stages: ["*"]`, `profiles: ["*"]`, `always: true`) et filtre `context_bundle` par profil et domaines (aucun symbole code hors sujet sur les cartes `doc` / `pilotage`).
+- **Cycle de vie complet** : reprise auditée d'une tâche à session morte (`claim_task` avec `takeover: true`, `takeover_reason` et `expected_version`), refus d'attente utilisateur (`reject_wait` / statut `rejected` exposé dans `recent_wait_outcomes`), clôture propre d'un doublon ou d'une annulation (`cancel_task` / état terminal `annulee` avec `close_reason` et `duplicate_of`), et profils déclaratifs extensibles dans `protocols.yaml` (avec `doc` et `pilotage` intégrés).
+- **Packs rechargeables à chaud (`human` uniquement, D010)** : `POST /v1/admin/packs/reload?dry_run=true` avec diff SHA-256, signal `SIGHUP` (Unix), CLI `trimtab reload-packs`, mode **overlay éditable** (`POST .../pack/promote-overlay` / `DELETE .../pack/overlay`) sans modifier `/config/packs:ro`, endpoints granulaires `GET/PUT .../pack/files/{file}`, et **import direct `.yaml` / dossier `pack/`** dans l'UI Projets & Setup (`POST /v1/admin/projects/parse-yaml`) avec validation live et contrôle zéro-secret D010.
+
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>
 
 ```powershell
-# Diagnostic, état et validation des packs
+# Diagnostic, état, validation et rechargement à chaud des packs
 .\trimtab.cmd doctor
 .\trimtab.cmd status --json
 .\trimtab.cmd validate-pack --json
+.\trimtab.cmd reload-packs --dry-run --json
 
 # Pilier 1 : Tâches, Paquet JIT, Attentes et Inbox
+.\trimtab.cmd task list --project default --json               # mode résumé compact par défaut (--full pour tout lire)
 .\trimtab.cmd task create --project default --title "Exemple" --profile standard --json
+.\trimtab.cmd task claim --project default default-T-0001 --version 1 --takeover --reason "Reprise session" --json
 .\trimtab.cmd task context --project default default-T-0001 --json
+.\trimtab.cmd task cancel --project default default-T-0001 --version 2 --reason duplicate --duplicate-of default-T-0000 --json
 .\trimtab.cmd wait resolve --project default default-W-0001 --as-human --note "OK" --json
+.\trimtab.cmd wait reject --project default default-W-0002 --as-human --note "Refusé" --json
 .\trimtab.cmd inbox add --project default --title "Idée annexe" --json
 
 # Pilier 2 : Graphe AST + Qdrant & Multi-vaults Obsidian
