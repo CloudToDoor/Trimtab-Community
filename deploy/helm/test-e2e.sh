@@ -66,13 +66,16 @@ kubectl -n "${NS}" get pods,pvc
 step "Santé, MCP et métriques depuis un autre namespace"
 kubectl run probe --image="${CURL_IMAGE}" --restart=Never --command -- sleep 900 >/dev/null
 kubectl wait --for=condition=Ready pod/probe --timeout=120s >/dev/null
-probe "http://trimtab-server.${NS}:7420/healthz" | grep -q '"status":"ok"'
+health="$(probe "http://trimtab-server.${NS}:7420/healthz")"
+grep -q '"status":"ok"' <<<"${health}"
 tools="$(probe -X POST "http://trimtab-server.${NS}:7420/mcp" -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -o '"name":"[a-z_]*"' | wc -l)"
 echo "outils MCP : ${tools}"
 [[ "${tools}" -gt 0 ]]
-probe "http://trimtab-server-metrics.${NS}:7420/metrics" | grep -q '^trimtab_'
-kubectl -n "${NS}" exec trimtab-server-0 -- trimtab doctor | tail -1 | grep -q "PRÊT"
+metrics="$(probe "http://trimtab-server-metrics.${NS}:7420/metrics")"
+grep -q '^trimtab_' <<<"${metrics}"
+doctor_out="$(kubectl -n "${NS}" exec trimtab-server-0 -- trimtab doctor)"
+tail -1 <<<"${doctor_out}" | grep -q "PRÊT"
 
 step "Qdrant injoignable hors des pods Trimtab (NetworkPolicy)"
 if probe -o /dev/null "http://trimtab-qdrant.${NS}:6333/readyz" 2>/dev/null; then
@@ -86,11 +89,13 @@ probe -X POST "http://trimtab-server.${NS}:7420/v1/projects/default/tasks" -H 'c
   -d '{"title":"essai e2e persistance"}' >/dev/null
 kubectl -n "${NS}" delete pod trimtab-server-0 --wait=true >/dev/null
 kubectl -n "${NS}" rollout status statefulset/trimtab-server --timeout=180s >/dev/null
-probe "http://trimtab-server.${NS}:7420/v1/projects/default/tasks" | grep -q '"title":"essai e2e persistance"'
+tasks_out="$(probe "http://trimtab-server.${NS}:7420/v1/projects/default/tasks")"
+grep -q '"title":"essai e2e persistance"' <<<"${tasks_out}"
 echo "tâche retrouvée"
 
 step "Mise à niveau du release"
 helm upgrade trimtab deploy/helm/trimtab -n "${NS}" --reset-then-reuse-values --wait --timeout 5m >/dev/null
-probe "http://trimtab-server.${NS}:7420/healthz" | grep -q '"status":"ok"'
+health_after="$(probe "http://trimtab-server.${NS}:7420/healthz")"
+grep -q '"status":"ok"' <<<"${health_after}"
 
 step "Essai réussi. Nettoyage : deploy/helm/test-e2e.sh --cleanup"

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.11.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.11.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.11.1-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.11.1"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
@@ -96,7 +96,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | **7. Édition, licence & rapport automatique (V1.8.1)** | Éditions `personal` (gratuite) et `commercial`, feature flags liés aux droits de licence, accueil en 4 étapes accepté par un humain, rapport de bug audité (secrets et données d'infrastructure masqués), vérifié et publié avec l'identité GitHub de l'utilisateur ; une faille part uniquement en *Security Advisory* privé. |
 | **8. Réindexation suivie, incrémentale et administrable (V1.9.0 / V1.11.0)** | Jobs de fond sans bloquer le serveur (lots courts, `/healthz` hors verrou), `reindex_on_boot: false` par défaut, pré-contrôle `git ls-remote` sur `HEAD` + empreinte des filtres (`skipped_unchanged: true`), tolérance `codegraph.optional: true`, purge des curseurs orphelins, SSE, métriques `/metrics` par dépôt et administration auditée. |
 | **9. Déploiements from scratch durcis (V1.10.0)** | Trois chemins prêts à l'emploi et rejoués en CI ([`deploy/`](deploy/README.md)) : Docker Compose local sans compilation, rôle Ansible distant (HTTPS Caddy optionnel + sauvegarde systemd) et chart Helm Kubernetes (PSA `restricted`, NetworkPolicies), avec image `ghcr.io` (SBOM + provenance) et chart OCI. |
-| **10. Sobriété MCP, cycle de vie étendu & packs à chaud (V1.11.0)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP` et `trimtab reload-packs`. |
+| **10. Sobriété MCP, cycle de vie étendu, packs à chaud & onboarding (V1.11.0 / V1.11.1)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP`, `trimtab reload-packs`, et **kit complet d'onboarding projet** (Bootstrap v2 Tour 0, pré-prompt IA, scripts Bash/PowerShell `--git-dir` hors cloud + Compose `git-sync` distant, prompt **Check Total / Preflight**). |
 
 ---
 

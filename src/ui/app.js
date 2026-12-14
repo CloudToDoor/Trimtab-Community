@@ -2909,12 +2909,38 @@ function renderProjectsManager() {
   }
 }
 
+function setWizBootTab(key) {
+  ["agents", "onboarding", "sync", "preflight"].forEach(k => {
+    const pane = $(`wizBootPane-${k}`);
+    if (!pane) return;
+    pane.style.display = k === key ? (k === "agents" ? "grid" : "flex") : "none";
+  });
+  document.querySelectorAll("#wizBootTabs .tab").forEach(t => t.classList.toggle("active", t.dataset.bkit === key));
+}
+
+function downloadTextFile(filename, content) {
+  const blob = new Blob([content || ""], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 async function loadQuickBootstrap(projectId) {
   const kit = await api(`/v1/admin/bootstrap?project_id=${encodeURIComponent(projectId)}&api_url=${encodeURIComponent(location.origin)}`);
   state.bootstrapKit = kit;
   $("wizBootProj").textContent = projectId;
   $("wizBootAgentsPre").textContent = kit.agents_md || "";
   $("wizBootMcpPre").textContent = kit.mcp_config_json || "";
+  if ($("wizBootOnboardingPre")) $("wizBootOnboardingPre").textContent = kit.onboarding_prompt || "";
+  if ($("wizBootSyncShPre")) $("wizBootSyncShPre").textContent = kit.sync_script_bash || "";
+  if ($("wizBootSyncPs1Pre")) $("wizBootSyncPs1Pre").textContent = kit.sync_script_ps1 || "";
+  if ($("wizBootRemoteComposePre")) $("wizBootRemoteComposePre").textContent = kit.remote_sync_compose || "";
+  if ($("wizBootPreflightPre")) $("wizBootPreflightPre").textContent = kit.preflight_check_prompt || "";
 }
 
 async function discoverWizardModels(prefix) {
@@ -3329,6 +3355,23 @@ $("btnWizBootstrapPanel").addEventListener("click", () => {
 $("btnWizCopyAgents").addEventListener("click", () => copyText($("wizBootAgentsPre").textContent, "AGENTS.md copié"));
 $("btnWizCopyClaude").addEventListener("click", () => copyText(state.bootstrapKit?.claude_md || $("wizBootAgentsPre").textContent, "CLAUDE.md copié"));
 $("btnWizCopyMcp").addEventListener("click", () => copyText($("wizBootMcpPre").textContent, "Snippet MCP copié"));
+$("wizBootTabs")?.addEventListener("click", e => {
+  const tab = e.target.closest(".tab");
+  if (tab?.dataset.bkit) setWizBootTab(tab.dataset.bkit);
+});
+$("btnWizCopyOnboarding")?.addEventListener("click", () => copyText(state.bootstrapKit?.onboarding_prompt || "", "Pré-prompt Bootstrap copié"));
+$("btnWizCopySyncSh")?.addEventListener("click", () => copyText(state.bootstrapKit?.sync_script_bash || "", "Script Bash copié"));
+$("btnWizDownloadSyncSh")?.addEventListener("click", () => {
+  const pid = state.bootstrapKit?.project_id || state.project || "projet";
+  downloadTextFile(`bootstrap-${pid}.sh`, state.bootstrapKit?.sync_script_bash || "");
+});
+$("btnWizCopySyncPs1")?.addEventListener("click", () => copyText(state.bootstrapKit?.sync_script_ps1 || "", "Script PowerShell copié"));
+$("btnWizDownloadSyncPs1")?.addEventListener("click", () => {
+  const pid = state.bootstrapKit?.project_id || state.project || "projet";
+  downloadTextFile(`bootstrap-${pid}.ps1`, state.bootstrapKit?.sync_script_ps1 || "");
+});
+$("btnWizCopyRemoteCompose")?.addEventListener("click", () => copyText(state.bootstrapKit?.remote_sync_compose || "", "Extrait Compose git-sync copié"));
+$("btnWizCopyPreflight")?.addEventListener("click", () => copyText(state.bootstrapKit?.preflight_check_prompt || "", "Prompt Check Total copié"));
 $("btnWizDiscoverEmb").addEventListener("click", () => discoverWizardModels("wizEmb"));
 $("btnWizDiscoverAdv").addEventListener("click", () => discoverWizardModels("wizAdv"));
 $("wizEmbModelSelect").addEventListener("change", () => { if ($("wizEmbModelSelect").value) $("wizEmbModel").value = $("wizEmbModelSelect").value; });
@@ -3375,7 +3418,33 @@ $("btnWizAddRes").addEventListener("click", () => {
   renderWizLists();
 });
 
+// Garde-fou UX (v1.11.1) : intègre automatiquement les saisies en cours d'un onglet (règle, dépôt,
+// vault, ressource) si l'utilisateur a cliqué sur Vérifier / Enregistrer sans cliquer « + Ajouter ».
+function flushPendingWizardDraftInputs() {
+  const added = [];
+  if ($("wizNewRuleId")?.value?.trim() && $("wizNewRuleInstr")?.value?.trim()) {
+    $("btnWizAddRule")?.click();
+    added.push("règle");
+  }
+  if ($("wizRepoId")?.value?.trim() && $("wizRepoUrl")?.value?.trim() && $("wizRepoSlug")?.value?.trim()) {
+    $("btnWizAddRepo")?.click();
+    added.push("dépôt");
+  }
+  if ($("wizVaultId")?.value?.trim() && $("wizVaultPath")?.value?.trim()) {
+    $("btnWizAddVault")?.click();
+    added.push("vault");
+  }
+  if ($("wizResId")?.value?.trim() && $("wizResName")?.value?.trim() && $("wizResUrl")?.value?.trim()) {
+    $("btnWizAddRes")?.click();
+    added.push("ressource");
+  }
+  if (added.length) {
+    toast(`Élément(s) saisi(s) intégré(s) automatiquement : ${added.join(", ")}`, "info");
+  }
+}
+
 $("btnWizValidate").addEventListener("click", async () => {
+  flushPendingWizardDraftInputs();
   try {
     const rep = await api("/v1/admin/projects/validate", { method: "POST", body: JSON.stringify(collectWizardDraft()) });
     $("wizValidationBox").innerHTML = `
@@ -3389,6 +3458,7 @@ $("btnWizValidate").addEventListener("click", async () => {
 });
 
 $("btnWizSave").addEventListener("click", async () => {
+  flushPendingWizardDraftInputs();
   const draft = collectWizardDraft();
   if (!draft.project_id || !draft.name) { toast("Renseignez l'identifiant et le nom (étape 1)", "err"); setWizStep(1); return; }
   try {

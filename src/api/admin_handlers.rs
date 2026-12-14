@@ -13,7 +13,10 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, require_human_admin, ApiErrorResponse};
 use crate::api::AppState;
-use crate::cli::bootstrap::render_bootstrap_markdown;
+use crate::cli::bootstrap::{
+    render_bootstrap_markdown, render_onboarding_agent_prompt, render_preflight_check_prompt,
+    render_remote_vault_sync_compose, render_sync_setup_script_bash, render_sync_setup_script_ps1,
+};
 use crate::config::AppConfig;
 use crate::inference::lifecycle::model_matches;
 use crate::inference::{
@@ -1012,7 +1015,9 @@ fn default_api_url() -> String {
     "http://127.0.0.1:7420".to_string()
 }
 
-/// `GET /v1/admin/bootstrap` : génère en direct `AGENTS.md` + config MCP prête à coller + catalogue outils MCP.
+/// `GET /v1/admin/bootstrap` : génère en direct `AGENTS.md`, config MCP, pré-prompt IA
+/// d'onboarding, scripts de synchronisation Bash/PowerShell, extrait Compose `git-sync` et
+/// prompt de Check Total / Preflight (v1.11.1).
 pub async fn admin_bootstrap_kit(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1020,7 +1025,18 @@ pub async fn admin_bootstrap_kit(
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let api_clean = q.api_url.trim_end_matches('/');
+    let project_name = state
+        .packs
+        .get(&q.project_id)
+        .map(|p| p.manifest.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| q.project_id.clone());
     let agents_md = render_bootstrap_markdown(&q.project_id, api_clean);
+    let onboarding_prompt = render_onboarding_agent_prompt(&q.project_id, &project_name, api_clean);
+    let sync_script_bash = render_sync_setup_script_bash(&q.project_id, api_clean);
+    let sync_script_ps1 = render_sync_setup_script_ps1(&q.project_id, api_clean);
+    let remote_sync_compose = render_remote_vault_sync_compose(&q.project_id);
+    let preflight_check_prompt = render_preflight_check_prompt(&q.project_id, api_clean);
     let mcp_config = json!({
         "mcpServers": {
             "trimtab": {
@@ -1033,10 +1049,16 @@ pub async fn admin_bootstrap_kit(
 
     Ok(Json(json!({
         "project_id": q.project_id,
+        "project_name": project_name,
         "api_url": api_clean,
         "agents_md": agents_md,
         "claude_md": agents_md,
         "mcp_config_json": serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
+        "onboarding_prompt": onboarding_prompt,
+        "sync_script_bash": sync_script_bash,
+        "sync_script_ps1": sync_script_ps1,
+        "remote_sync_compose": remote_sync_compose,
+        "preflight_check_prompt": preflight_check_prompt,
         "mcp_tools_count": tools_count,
         "mcp_tools": tools
     })))

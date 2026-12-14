@@ -2,6 +2,22 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.11.1] — 2026-12-14
+
+### Ajouté
+- **Kit complet d'onboarding projet sans friction (retour terrain `le-chalet` — API `GET /v1/admin/bootstrap`, `src/cli/bootstrap.rs` & UI Projets & Setup)** :
+  - **Pré-prompt IA d'initialisation (`onboarding_prompt`)** : guide la création alignée du dépôt code, du Vault Obsidian (avec `--git-dir` hors dossier Google Drive/OneDrive/iCloud), du dossier `pack/*.yaml` prêt à glisser-déposer dans Trimtab et du jeton PAT minimal `*_FILE`.
+  - **Scripts autonomes de synchronisation local ↔ distant (`sync_script_bash` / `sync_script_ps1`) + téléchargement 1-clic (`.sh`/`.ps1`)** : initialisent le dépôt code, le Vault Obsidian avec `--git-dir` isolé hors dossier cloud et la synchronisation périodique (cron Unix / Tâche planifiée Windows).
+  - **Extrait Docker Compose `git-sync` durci (`remote_sync_compose`)** : raccorde proprement en lecture seule un vault distant sur une instance Trimtab standalone distante (`read_only: true`, `cap_drop: [ALL]`, non-root, token via `*_FILE`).
+  - **Prompt de « Check Total / Preflight » (`preflight_check_prompt`)** : à coller dans l'agent dédié au nouveau projet avant le premier prompt de code pour valider MCP, `project_id`, règles custom (`get_task_context`), vault + Qdrant (`vault_list`/`memory_search`), CodeGraph (`graph_search`), Git local et zéro secret en clair.
+- **Bootstrap v2 & poignée de main MCP `initialize`** :
+  - `AGENTS.md` / `CLAUDE.md` générés par `render_bootstrap_markdown` imposent désormais le **Rituel Tour 0** bloquant (`list_tasks`, `list_inbox`, `list_open_waits` + état Git avant toute lecture de code), la priorité du canal MCP monté, la convention `session_id`/`takeover` et le contrôle docs avant clôture.
+  - Le handshake MCP `initialize` (`src/mcp/mod.rs`) injecte désormais systématiquement la boucle protocole compacte dans `result.instructions` (en complément des éventuelles consignes `self_report`).
+  - **Verrouillage mécanique de cohérence documentaire (PR #12 intégrée)** : test d'intégration `tests/docs_consistency.rs` exécuté par `cargo test` et la CI GitHub, porte `docs_repo_synchronises` dans `packs/trimtab/protocols.yaml` et règle `R-TRIMTAB-DOCS-REPO` (`always: true`) dans `packs/trimtab/rules.yaml`.
+
+### Corrigé
+- **Assistant UI Projets & Setup (`src/ui/app.js`)** : garde-fou `flushPendingWizardDraftInputs()` avant `Vérifier` et `Enregistrer & activer` — si des champs d'ajout (dépôt, règle, vault ou ressource) sont remplis sans clic préalable sur `+ Ajouter`, ils sont automatiquement intégrés au brouillon avec notification toast.
+
 ## [1.11.0] — 2026-12-14
 
 ### Ajouté
