@@ -210,9 +210,33 @@ impl AppState {
 #[derive(Debug, Serialize)]
 pub struct ProjectSummary {
     pub project_id: String,
+    pub name: String,
     pub pack_id: String,
     pub pack_sha256: String,
     pub qdrant_prefix: String,
+    pub is_default: bool,
+}
+
+/// Résout le projet par défaut configuré sur l'instance (`instance_settings.default_project_id`
+/// puis variable d'environnement `TRIMTAB_DEFAULT_PROJECT`), uniquement s'il existe dans le registre.
+pub fn resolve_default_project_id(state: &AppState) -> Option<String> {
+    let registry = state.packs.snapshot();
+    if let Ok(Some(saved)) = state
+        .db
+        .get_instance_setting_nonblocking("default_project_id")
+    {
+        let trimmed = saved.trim();
+        if !trimmed.is_empty() && registry.projects.contains_key(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Ok(env_val) = std::env::var("TRIMTAB_DEFAULT_PROJECT") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() && registry.projects.contains_key(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 #[derive(Debug, Serialize)]
@@ -462,6 +486,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/system/reports/{report_id}/published",
             post(system_handlers::confirm_report_published),
+        )
+        .route(
+            "/v1/system/preferences",
+            get(admin_handlers::get_instance_preferences),
+        )
+        .route(
+            "/v1/admin/preferences",
+            put(admin_handlers::update_instance_preferences),
         )
         .route("/v1/admin/overview", get(admin_handlers::admin_overview))
         .route(
@@ -810,14 +842,17 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
 
     let registry = state.packs.snapshot();
+    let default_project = resolve_default_project_id(&state);
     let projects: Vec<ProjectSummary> = registry
         .projects
         .values()
         .map(|p| ProjectSummary {
             project_id: p.project_id.clone(),
+            name: p.manifest.name.clone(),
             pack_id: p.manifest.id.clone(),
             pack_sha256: p.sha256.clone(),
             qdrant_prefix: p.qdrant_prefix.clone(),
+            is_default: default_project.as_deref() == Some(p.project_id.as_str()),
         })
         .collect();
 

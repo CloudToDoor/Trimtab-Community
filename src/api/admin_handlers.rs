@@ -1398,6 +1398,118 @@ pub(crate) async fn probe_qdrant(qdrant_url: &str) -> bool {
         .is_ok_and(|resp| resp.status().is_success())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateInstancePreferencesBody {
+    #[serde(default)]
+    pub default_project_id: Option<String>,
+}
+
+/// `GET /v1/system/preferences` : lit les préférences globales de l'instance (ex. projet par défaut).
+pub async fn get_instance_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let default_project_id = crate::api::resolve_default_project_id(&state);
+    Ok(Json(json!({
+        "default_project_id": default_project_id
+    })))
+}
+
+/// `PUT /v1/admin/preferences` : met à jour le projet par défaut de l'instance (rôle `human`, D010).
+pub async fn update_instance_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateInstancePreferencesBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let cleaned = body
+        .default_project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(pid) = cleaned {
+        let registry = state.packs.snapshot();
+        if !registry.projects.contains_key(pid) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "not_found",
+                    "message": format!("projet introuvable : '{pid}'")
+                })),
+            ));
+        }
+        state
+            .db
+            .set_instance_setting("default_project_id", pid, &actor.actor)
+            .map_err(map_storage_error)?;
+        let _ = state.db.with_conn(|conn| -> Result<(), StorageError> {
+            let tx = conn.transaction()?;
+            crate::storage::protocol::insert_audit(
+                &tx,
+                &crate::storage::protocol::AuditEntry {
+                    project_id: pid,
+                    actor: &actor,
+                    pack_sha256: None,
+                    action: "default_project_updated",
+                    entity_type: "instance_setting",
+                    entity_id: "default_project_id",
+                    details_json: &json!({ "default_project_id": pid }).to_string(),
+                },
+            )?;
+            tx.commit()?;
+            Ok(())
+        });
+        state.emit_event(
+            pid.to_string(),
+            "packs",
+            "default_project_updated",
+            Some(pid),
+            &actor.actor,
+        );
+    } else {
+        let prev = crate::api::resolve_default_project_id(&state);
+        state
+            .db
+            .delete_instance_setting("default_project_id")
+            .map_err(map_storage_error)?;
+        if let Some(prev_pid) = prev {
+            let _ = state.db.with_conn(|conn| -> Result<(), StorageError> {
+                let tx = conn.transaction()?;
+                crate::storage::protocol::insert_audit(
+                    &tx,
+                    &crate::storage::protocol::AuditEntry {
+                        project_id: &prev_pid,
+                        actor: &actor,
+                        pack_sha256: None,
+                        action: "default_project_cleared",
+                        entity_type: "instance_setting",
+                        entity_id: "default_project_id",
+                        details_json: "{}",
+                    },
+                )?;
+                tx.commit()?;
+                Ok(())
+            });
+            state.emit_event(
+                prev_pid,
+                "packs",
+                "default_project_cleared",
+                None,
+                &actor.actor,
+            );
+        }
+    }
+
+    let effective = crate::api::resolve_default_project_id(&state);
+    Ok(Json(json!({
+        "default_project_id": effective
+    })))
+}
+
 fn map_storage_error(err: StorageError) -> ApiErrorResponse {
     let (status, code) = match &err {
         StorageError::Backup(_) => (StatusCode::BAD_REQUEST, "backup_error"),

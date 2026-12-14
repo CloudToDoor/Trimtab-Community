@@ -51,8 +51,8 @@ pub enum DesignSubcommand {
         project: String,
         #[arg(long)]
         file: Option<String>,
-        #[arg(long, default_value = "root")]
-        node_id: String,
+        #[arg(long)]
+        node_id: Option<String>,
         #[arg(long, default_value = "png")]
         format: String,
         #[arg(long, default_value_t = 1.0)]
@@ -201,7 +201,7 @@ pub async fn handle_design_cmd(
                     &project,
                     DesignScreenshotCmd {
                         file_path: file,
-                        node_id,
+                        node_id: node_id.unwrap_or_default(),
                         format,
                         scale,
                         output_path: output,

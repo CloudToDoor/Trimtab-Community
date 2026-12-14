@@ -475,6 +475,22 @@ pub fn openapi_document() -> Value {
     // Administration (D010 : mutations réservées au rôle human)
     add_ops(
         &mut paths,
+        "/v1/system/preferences",
+        &[(
+            "get",
+            "Lit les préférences globales de l'instance (notamment default_project_id, V1.12.0)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/preferences",
+        &[(
+            "put",
+            "Met à jour les préférences globales de l'instance (default_project_id, rôle human requis, D010)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/overview",
         &[(
             "get",

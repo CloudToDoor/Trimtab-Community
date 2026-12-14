@@ -2,10 +2,27 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
-## [Non publié]
+## [1.12.0] — 2026-12-14
 
 ### Ajouté
-- **Annotations MCP `ToolAnnotations` explicites sur les 48 outils (`src/mcp/mod.rs`)** : chaque outil exposé par `tools/list` (protocole `2025-03-26`) déclare désormais explicitement les 4 booléens standards (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) alignés sur le comportement réel de son handler, verrouillés par tests unitaires et HTTP (`tests/lot2_interfaces.rs`).
+- **Vault Git natif sans sidecar (`pack.yaml` `vaults[].git_url`, migration `0008_v1_12_vault_git_cache.sql`)** :
+  - Déclaration native d'un vault Obsidian distant via `git_url`, `branch`, `token_env` (résolu via `*_FILE` / env, D010) et `subdir` (confinement strict, sans bind-mount ni conteneur `git-sync`).
+  - Synchronisation éphémère sur demande (`EphemeralWorkspace`, D012) avec pré-contrôle `git ls-remote`, verrou *singleflight* par `(project_id, vault_id)`, cache SQLite WAL (`vault_sync_state` + `vault_notes_cache`) servant `vault_list` et `vault_read` en `<1 ms`, support du rafraîchissement forcé (`refresh=true`), indexation Qdrant native et prise en charge complète dans l'assistant UI Projets & Setup et le panneau Notes Obsidian.
+  - Durcissement transport Git async (`src/forge/transport.rs`) : rejet par défaut de `file://` (opt-in `TRIMTAB_ALLOW_FILE_GIT_URL=1` réservé aux tests/dev), interdiction d'identifiants/tokens en clair dans les URLs HTTP(S)/SSH, validation stricte des hôtes SCP/SSH, `protocol.ext.allow=never`, `core.symlinks=false`, `core.fsmonitor=false`, `GIT_SSH_COMMAND` non interactif, timeout borné avec `kill_on_drop`, masquage des en-têtes `Authorization` dans stderr et bornes anti-DoS (2 000 notes / 32 Mio).
+- **CLI `trimtab init --remote <url>` (`src/cli/init.rs`)** :
+  - Initialise en une commande un projet relié à une instance Trimtab distante (`/v1/admin/bootstrap`) : dépôt code Git (`main`), `AGENTS.md` / `CLAUDE.md`, `.mcp.json`, Vault Obsidian avec `--git-dir` séparé hors dossier cloud (Google Drive / OneDrive / iCloud), génération du pack YAML prêt à l'import et scripts de synchronisation `.trimtab/sync-<projet>.{sh,ps1}`.
+- **Annotations MCP `ToolAnnotations` explicites sur les 48 outils (`src/mcp/mod.rs`)** :
+  - Chaque outil exposé par `tools/list` (protocole `2025-03-26`) déclare explicitement les 4 booléens standards (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) alignés sur le comportement réel de son handler, verrouillés par tests unitaires et HTTP (`tests/lot2_interfaces.rs`).
+- **Ergonomie & noms lisibles (`GET /v1/system/preferences`, `PUT /v1/admin/preferences`, UI & OIDC)** :
+  - Projet par défaut d'instance configurable par un humain (stocké en SQLite, audité dans `audit_events`, réinitialisable, exposé via `is_default` dans `GET /v1/projects` et `list_projects` MCP) avec mémorisation locale du dernier projet ouvert et suppression du hardcoding `"trimtab"`.
+  - Affichage des noms humains lisibles pour les projets, comptes OIDC (ignorant les `sub` numériques/UUID/Auth0/Zitadel opaques au profit de `preferred_username`/`name`/`email`) et sessions dans toute l'interface.
+  - Écran de connexion épuré : retrait du jargon technique (« OIDC PKCE », « PKCE S256 ») au profit de libellés clairs pour l'utilisateur final.
+
+### Corrigé
+- **Studio Design `design_screenshot` sans `node_id` (`src/design/mod.rs`)** : lorsque `node_id` est omis et que le fichier `.op` ne possède pas de nœud nommé `"root"`, Trimtab résout désormais automatiquement le premier nœud racine (`children[0].id`, en lecture plafonnée à 16 Mio) ou renvoie une erreur explicite listant les identifiants disponibles (`tests/lot15_v1_6_design.rs`).
+- **Restauration de sauvegarde JSON (`src/storage/backup.rs`)** : `import_json_snapshot(..., replace = true)` purge désormais `vault_notes_cache` et `vault_sync_state` avant de remplacer la table `projects` afin de préserver l'intégrité des clés étrangères.
+- **Nettoyage `EphemeralWorkspace` sous Windows (`src/forge/mod.rs`)** : retrait récursif de l'attribut lecture seule sur les packfiles Git avant suppression du dossier temporaire.
+- **Essais** : nouveau lot d'intégration `tests/lot20_v1_12_vault_git_ux.rs` couvrant le vault Git natif, le durcissement D010/C1/C2/C3/H1/M7, `trimtab init --remote`, le projet par défaut et l'ergonomie UI.
 
 ## [1.11.1] — 2026-12-14
 

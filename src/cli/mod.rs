@@ -285,7 +285,7 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             target,
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
-        Command::Init(args) => handle_init_cmd(args),
+        Command::Init(args) => handle_init_cmd(args).await,
         Command::Doctor(args) => handle_doctor_cmd(&config, args).await,
         Command::Backup(args) => handle_backup_cmd(&config, args),
         Command::Restore(args) => handle_restore_cmd(&config, args),

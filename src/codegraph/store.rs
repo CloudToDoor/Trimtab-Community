@@ -120,6 +120,10 @@ impl CodeGraphEngine {
         }
     }
 
+    pub fn work_dir(&self) -> &Path {
+        &self.work_dir
+    }
+
     /// Clone en shallow (`--depth 1`) dans un `EphemeralWorkspace`, indexe incrémentalement
     /// par `blob_sha`, puis détruit systématiquement le clone au `Drop` (D012).
     pub fn reindex_remote(

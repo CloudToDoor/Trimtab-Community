@@ -1,6 +1,6 @@
 ---
 # Version et images. Épinglez un digest (`@sha256:...`) en production.
-trimtab_version: "v1.11.1"
+trimtab_version: "v1.12.0"
 trimtab_image: "ghcr.io/thibautchoppy/trimtab:{{ trimtab_version }}"
 trimtab_qdrant_image: "qdrant/qdrant:v1.13.6-unprivileged@sha256:d0de18974353178cb0a9bbfe4129e4268122d949a3bd89925fffb9bcfc5b8c1e"
 trimtab_caddy_image: "caddy:2.10.2-alpine"

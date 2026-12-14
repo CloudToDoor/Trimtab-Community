@@ -225,7 +225,252 @@ pub fn sanitize_git_stderr(bytes: &[u8], secrets: &[Option<&str>], max_lines: us
             text = text.replace(&encoded, "***");
         }
     }
-    text
+    text = redact_url_userinfo_in_text(&text);
+    redact_auth_headers_in_text(&text)
+}
+
+fn redact_url_userinfo_in_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("://") {
+        let prefix = rest.get(..pos + 3).unwrap_or("");
+        out.push_str(prefix);
+        let after = rest.get(pos + 3..).unwrap_or("");
+        let auth_end = after
+            .find(['/', ' ', '\t', '\r', '\n', '"', '\'', '?', '#'])
+            .unwrap_or(after.len());
+        let authority = after.get(..auth_end).unwrap_or("");
+        if let Some((_, host)) = authority.split_once('@') {
+            out.push_str("***@");
+            out.push_str(host);
+        } else {
+            out.push_str(authority);
+        }
+        rest = after.get(auth_end..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_auth_headers_in_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.to_ascii_lowercase().find("authorization:") {
+        out.push_str(rest.get(..pos).unwrap_or(""));
+        let tail = rest.get(pos..).unwrap_or("");
+        let line_end = tail.find(['\n', '\r', '|']).unwrap_or(tail.len());
+        out.push_str("Authorization: ***");
+        rest = tail.get(line_end..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Indique si les URLs `file://` sont explicitement autorisées pour les vaults Git (tests / dev hors ligne).
+pub fn allow_file_git_urls() -> bool {
+    std::env::var("TRIMTAB_ALLOW_FILE_GIT_URL")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+fn is_valid_git_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() || h.starts_with('-') || h.len() > 255 {
+        return false;
+    }
+    h.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+}
+
+/// Valide une URL de clonage Git (D010 : interdit l'injection d'options `-`, le transport `ext::`,
+/// les espaces/caractères de contrôle, `file://` par défaut et tout identifiant en clair dans l'URL).
+pub fn validate_git_clone_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL Git vide".to_string());
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL Git invalide : caractère de contrôle ou espace interdit".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("URL Git invalide : ne doit pas commencer par '-'".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.contains("::ext:") {
+        return Err("URL Git invalide : transport 'ext::' interdit (D010)".to_string());
+    }
+    if let Some((scheme_raw, authority_part)) = trimmed.split_once("://") {
+        let scheme = scheme_raw.to_ascii_lowercase();
+        match scheme.as_str() {
+            "https" | "http" => {
+                let authority = authority_part.split(['/', '?', '#']).next().unwrap_or("");
+                if authority.contains('@') {
+                    return Err(
+                        "URL Git refusée (D010) : aucun identifiant ni jeton en clair dans l'URL HTTP(S) — utilisez token_env"
+                            .to_string(),
+                    );
+                }
+                if !is_valid_git_host(authority) {
+                    return Err(format!("hôte d'URL Git invalide : '{authority}'"));
+                }
+            }
+            "ssh" => {
+                let authority = authority_part.split(['/', '?', '#']).next().unwrap_or("");
+                let host = match authority.split_once('@') {
+                    Some((userinfo, host)) => {
+                        if userinfo.contains(':') {
+                            return Err(
+                                "URL SSH refusée (D010) : aucun mot de passe en clair dans l'URL"
+                                    .to_string(),
+                            );
+                        }
+                        if userinfo.is_empty() || userinfo.starts_with('-') {
+                            return Err("utilisateur SSH invalide dans l'URL Git".to_string());
+                        }
+                        host
+                    }
+                    None => authority,
+                };
+                if !is_valid_git_host(host) {
+                    return Err(format!("hôte SSH invalide dans l'URL Git : '{host}'"));
+                }
+            }
+            "file" => {
+                if !allow_file_git_urls() {
+                    return Err(
+                        "schéma 'file://' interdit par défaut pour les dépôts Git (D010) — utilisez https://, ssh:// ou git@..."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "schéma d'URL Git non autorisé '{scheme}' (attendu : https, http, ssh ou git@...)"
+                ));
+            }
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("git@") {
+        let Some((host, path)) = rest.split_once(':') else {
+            return Err("URL SSH SCP invalide : format attendu git@hote:org/depot.git".to_string());
+        };
+        if !is_valid_git_host(host) || path.is_empty() || path.starts_with('-') {
+            return Err("URL SSH SCP invalide : hôte ou chemin refusé".to_string());
+        }
+    } else {
+        return Err(
+            "URL Git invalide : utilisez https://, http://, ssh:// ou git@hote:org/depot.git"
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn apply_git_hardening_tokio(
+    cmd: &mut tokio::process::Command,
+    clone_url: &str,
+    provider: Option<GitProviderKind>,
+    token: Option<&str>,
+) {
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.env("GCM_INTERACTIVE", "never");
+    cmd.env(
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o ConnectTimeout=15",
+    );
+    cmd.arg("-c").arg("credential.helper=");
+    cmd.arg("-c").arg("protocol.ext.allow=never");
+    cmd.arg("-c").arg("core.symlinks=false");
+    cmd.arg("-c").arg("core.fsmonitor=false");
+    if !allow_file_git_urls() {
+        cmd.arg("-c").arg("protocol.file.allow=never");
+    }
+    if let Some(tok) = token {
+        if let Some(header_cfg) = git_http_basic_auth_header(clone_url, provider, tok) {
+            cmd.arg("-c").arg(header_cfg);
+        }
+    }
+}
+
+/// Interroge le `HEAD` distant via `git ls-remote` avec durcissement D010 et timeout borné.
+pub async fn git_ls_remote_head_async(
+    clone_url: &str,
+    provider: Option<GitProviderKind>,
+    branch: Option<&str>,
+    token: Option<&str>,
+    timeout_secs: u64,
+) -> Result<Option<String>, String> {
+    let clean_url = validate_git_clone_url(clone_url)?;
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.kill_on_drop(true);
+    apply_git_hardening_tokio(&mut cmd, &clean_url, provider, token);
+    cmd.arg("ls-remote");
+    let clean_branch = branch.map(str::trim).filter(|b| !b.is_empty());
+    if let Some(br) = clean_branch {
+        if br.starts_with('-') || br.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(format!("nom de branche Git invalide : '{br}'"));
+        }
+        cmd.arg("--heads")
+            .arg("--")
+            .arg(&clean_url)
+            .arg(format!("refs/heads/{br}"));
+    } else {
+        cmd.arg("--").arg(&clean_url).arg("HEAD");
+    }
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs.clamp(5, 300)),
+        cmd.output(),
+    )
+    .await
+    .map_err(|_| format!("timeout git ls-remote après {timeout_secs}s"))?
+    .map_err(|e| format!("impossible de lancer git ls-remote : {e}"))?;
+    if !output.status.success() {
+        let stderr = sanitize_git_stderr(&output.stderr, &[token], 4);
+        return Err(format!("git ls-remote en échec : {stderr}"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sha = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(sha)
+}
+
+/// Clone superficiellement (`--depth 1 --no-tags`) un dépôt Git dans `dest` avec durcissement D010 et timeout borné.
+pub async fn git_shallow_clone_into_async(
+    clone_url: &str,
+    provider: Option<GitProviderKind>,
+    branch: Option<&str>,
+    token: Option<&str>,
+    dest: &Path,
+    timeout_secs: u64,
+) -> Result<(), String> {
+    let clean_url = validate_git_clone_url(clone_url)?;
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.kill_on_drop(true);
+    apply_git_hardening_tokio(&mut cmd, &clean_url, provider, token);
+    cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
+    if let Some(br) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+        if br.starts_with('-') || br.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(format!("nom de branche Git invalide : '{br}'"));
+        }
+        cmd.arg("--branch").arg(br);
+    }
+    cmd.arg("--").arg(&clean_url).arg(dest);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs.clamp(10, 600)),
+        cmd.output(),
+    )
+    .await
+    .map_err(|_| format!("timeout git clone après {timeout_secs}s"))?
+    .map_err(|e| format!("impossible de lancer git clone : {e}"))?;
+    if !output.status.success() {
+        let stderr = sanitize_git_stderr(&output.stderr, &[token], 4);
+        return Err(format!("git clone en échec : {stderr}"));
+    }
+    Ok(())
 }
 
 fn git_base(

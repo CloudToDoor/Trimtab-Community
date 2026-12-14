@@ -111,8 +111,15 @@ pub async fn handle_memory_cmd(
             limit,
             json,
         } => {
-            let res =
-                memory.list_vault_notes(&project, vault_id.as_deref(), prefix.as_deref(), limit)?;
+            let res = memory
+                .list_vault_notes_synced(
+                    &project,
+                    vault_id.as_deref(),
+                    prefix.as_deref(),
+                    limit,
+                    false,
+                )
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -134,7 +141,9 @@ pub async fn handle_memory_cmd(
             path,
             json,
         } => {
-            let note = memory.read_vault_note(&project, vault_id.as_deref(), &path, None)?;
+            let note = memory
+                .read_vault_note_synced(&project, vault_id.as_deref(), &path, None, false)
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&note)?);
             } else {

@@ -229,7 +229,7 @@ pub async fn design_screenshot(
             &project_id,
             DesignScreenshotCmd {
                 file_path: body.file_path,
-                node_id: body.node_id.unwrap_or_else(|| "root".to_string()),
+                node_id: body.node_id.unwrap_or_default(),
                 format: body.format.unwrap_or_else(|| "png".to_string()),
                 scale: body.scale.unwrap_or(1.0),
                 output_path: body.output_path,

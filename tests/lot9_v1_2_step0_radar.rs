@@ -230,6 +230,7 @@ fn lot2_init_with_vault_instantiates_complete_obsidian_vault_and_valid_pack() {
         with_openbao: false,
         force: false,
         json: false,
+        ..InitArgs::default()
     })
     .expect("run_init --vault");
 

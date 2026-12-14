@@ -933,6 +933,7 @@ async fn cli_init_and_doctor_work_end_to_end() {
         with_openbao: true,
         force: false,
         json: false,
+        ..InitArgs::default()
     };
     let rep1 = run_init(&init_args).expect("init 1");
     assert_eq!(rep1.project_id, "demo");

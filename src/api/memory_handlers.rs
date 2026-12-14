@@ -23,6 +23,7 @@ pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
         MemoryError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "bad_request"),
         MemoryError::Inference(_) => (StatusCode::BAD_REQUEST, "inference_error"),
         MemoryError::Qdrant(_) => (StatusCode::BAD_GATEWAY, "qdrant_error"),
+        MemoryError::GitVault(_) => (StatusCode::BAD_GATEWAY, "git_vault_error"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "memory_error"),
     };
     (
@@ -52,6 +53,8 @@ pub struct VaultListQuery {
     pub prefix: Option<String>,
     #[serde(default = "default_vault_list_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +64,8 @@ pub struct VaultReadQuery {
     pub path: String,
     #[serde(default)]
     pub max_bytes: Option<usize>,
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 const fn default_vault_list_limit() -> usize {
@@ -161,12 +166,14 @@ pub async fn vault_list(
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let res = state
         .memory
-        .list_vault_notes(
+        .list_vault_notes_synced(
             &project_id,
             q.vault_id.as_deref(),
             q.prefix.as_deref(),
             q.limit,
+            q.refresh,
         )
+        .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(res)))
 }
@@ -180,7 +187,14 @@ pub async fn vault_read(
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let note = state
         .memory
-        .read_vault_note(&project_id, q.vault_id.as_deref(), &q.path, q.max_bytes)
+        .read_vault_note_synced(
+            &project_id,
+            q.vault_id.as_deref(),
+            &q.path,
+            q.max_bytes,
+            q.refresh,
+        )
+        .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(note)))
 }

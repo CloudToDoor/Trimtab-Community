@@ -504,15 +504,59 @@ fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedO
 }
 
 fn has_readable_actor_claim(claims: &Map<String, Value>, subject: Option<&str>) -> bool {
-    extract_preferred_actor(claims, subject)
-        .is_some_and(|actor| !(subject.is_some_and(|s| s == actor) && is_opaque_numeric_id(&actor)))
+    extract_preferred_actor(claims, subject).is_some_and(|actor| {
+        !is_opaque_identifier(&actor)
+            && subject.is_none_or(|s| s != actor || !is_opaque_identifier(s))
+    })
 }
 
-fn is_opaque_numeric_id(value: &str) -> bool {
-    value.len() >= 8 && value.bytes().all(|b| b.is_ascii_digit())
+/// Détecte les identifiants techniques opaques qu'il ne faut pas privilégier devant un nom lisible :
+/// - identifiant purement numérique (>= 8 chiffres, ex. Zitadel `sub`) ;
+/// - identifiant Zitadel de type `123456789012345678@domaine` ;
+/// - UUID canonique (`8-4-4-4-12` hexadécimal) ;
+/// - sujet fédéré avec préfixe fournisseur (`auth0|...`, `google-oauth2|...`, `samlp|...`).
+fn is_opaque_identifier(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() >= 8 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some((local, _domain)) = trimmed.split_once('@') {
+        if local.len() >= 8 && local.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if is_uuid_like(trimmed) {
+        return true;
+    }
+    if let Some((prefix, rest)) = trimmed.split_once('|') {
+        if !prefix.is_empty() && rest.len() >= 6 {
+            return true;
+        }
+    }
+    false
 }
 
-fn extract_preferred_actor(claims: &Map<String, Value>, subject: Option<&str>) -> Option<String> {
+fn is_uuid_like(value: &str) -> bool {
+    if value.len() != 36 {
+        return false;
+    }
+    let mut parts = value.split('-');
+    let expected_lens = [8usize, 4, 4, 4, 12];
+    for expected in expected_lens {
+        let Some(seg) = parts.next() else {
+            return false;
+        };
+        if seg.len() != expected || !seg.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
+fn extract_preferred_actor(claims: &Map<String, Value>, _subject: Option<&str>) -> Option<String> {
     let candidates = [
         claim_non_empty_str(claims, "preferred_username"),
         claim_non_empty_str(claims, "nickname"),
@@ -522,13 +566,12 @@ fn extract_preferred_actor(claims: &Map<String, Value>, subject: Option<&str>) -
         claim_non_empty_str(claims, "username"),
     ];
 
-    // Préférer un identifiant humain lisible (ignorer un claim redondant avec un `sub` numérique pur
-    // s'il existe un claim plus parlant comme `name`, `given_name` ou `email`).
+    // Préférer un identifiant humain lisible (ignorer tout identifiant technique opaque ou
+    // redondant avec un `sub` opaque s'il existe un claim plus parlant).
     let mut fallback: Option<String> = None;
     for candidate in candidates.into_iter().flatten() {
-        let is_redundant_opaque =
-            subject.is_some_and(|s| s == candidate) && is_opaque_numeric_id(&candidate);
-        if !is_redundant_opaque {
+        let opaque = is_opaque_identifier(&candidate);
+        if !opaque {
             return Some(candidate);
         }
         if fallback.is_none() {
@@ -634,7 +677,7 @@ mod tests {
 
     use crate::security::{ActorRole, OidcConfig};
 
-    use super::extract_role_from_claims;
+    use super::{extract_preferred_actor, extract_role_from_claims, has_readable_actor_claim};
 
     #[test]
     fn extracts_roles_for_zitadel_object_array_and_nested_claims() {
@@ -682,6 +725,47 @@ mod tests {
                 &OidcConfig::default()
             ),
             ActorRole::Agent
+        );
+    }
+
+    #[test]
+    fn prefers_readable_name_over_opaque_uuid_and_zitadel_numeric_login() {
+        let zitadel_opaque = json!({
+            "sub": "312987465123456789",
+            "preferred_username": "312987465123456789@org.example.local",
+            "name": "Thibaut Choppy",
+            "email": "thibaut@example.local"
+        });
+        assert_eq!(
+            extract_preferred_actor(
+                zitadel_opaque.as_object().expect("obj"),
+                Some("312987465123456789")
+            )
+            .as_deref(),
+            Some("Thibaut Choppy")
+        );
+
+        let uuid_only = json!({
+            "sub": "550e8400-e29b-41d4-a716-446655440000",
+            "preferred_username": "550e8400-e29b-41d4-a716-446655440000"
+        });
+        assert!(!has_readable_actor_claim(
+            uuid_only.as_object().expect("obj"),
+            Some("550e8400-e29b-41d4-a716-446655440000")
+        ));
+
+        let uuid_with_email = json!({
+            "sub": "550e8400-e29b-41d4-a716-446655440000",
+            "preferred_username": "550e8400-e29b-41d4-a716-446655440000",
+            "email": "alice@example.local"
+        });
+        assert_eq!(
+            extract_preferred_actor(
+                uuid_with_email.as_object().expect("obj"),
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            )
+            .as_deref(),
+            Some("alice@example.local")
         );
     }
 }

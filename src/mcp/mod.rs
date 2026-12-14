@@ -120,14 +120,17 @@ async fn execute_tool(
     match name {
         "list_projects" => {
             let registry = state.packs.snapshot();
+            let default_project = crate::api::resolve_default_project_id(state);
             let list: Vec<Value> = registry
                 .projects
                 .values()
                 .map(|p| {
                     json!({
                         "project_id": p.project_id,
+                        "name": p.manifest.name,
                         "pack_id": p.manifest.id,
-                        "qdrant_prefix": p.qdrant_prefix
+                        "qdrant_prefix": p.qdrant_prefix,
+                        "is_default": default_project.as_deref() == Some(p.project_id.as_str())
                     })
                 })
                 .collect();
@@ -433,9 +436,14 @@ async fn execute_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(100);
+            let refresh = args
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let res = state
                 .memory
-                .list_vault_notes(project_id, vault_id, prefix, limit)
+                .list_vault_notes_synced(project_id, vault_id, prefix, limit, refresh)
+                .await
                 .map_err(|e| e.to_string())?;
             Ok(json!(res))
         }
@@ -447,9 +455,14 @@ async fn execute_tool(
                 .get("max_bytes")
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok());
+            let refresh = args
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let note = state
                 .memory
-                .read_vault_note(project_id, vault_id, path, max_bytes)
+                .read_vault_note_synced(project_id, vault_id, path, max_bytes, refresh)
+                .await
                 .map_err(|e| e.to_string())?;
             Ok(json!(note))
         }
@@ -1058,7 +1071,7 @@ async fn execute_design_tool(
                     project_id,
                     DesignScreenshotCmd {
                         file_path: opt_str(args, "file_path").map(str::to_string),
-                        node_id: opt_str(args, "node_id").unwrap_or("root").to_string(),
+                        node_id: opt_str(args, "node_id").unwrap_or_default().to_string(),
                         format: opt_str(args, "format").unwrap_or("png").to_string(),
                         scale,
                         output_path: opt_str(args, "output_path").map(str::to_string),
@@ -1777,7 +1790,7 @@ fn knowledge_tools_catalog() -> Value {
         },
         {
             "name": "vault_list",
-            "description": "Liste les vaults Obsidian déclarés d'un projet et l'arborescence de leurs notes Markdown (filtrable par vault_id et prefix).",
+            "description": "Liste les vaults Obsidian déclarés (locaux ou Git natifs) d'un projet et l'arborescence de leurs notes Markdown (filtrable par vault_id et prefix).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1791,13 +1804,14 @@ fn knowledge_tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "vault_id": { "type": "string" },
                     "prefix": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer" },
+                    "refresh": { "type": "boolean", "description": "Vérifie le HEAD distant d'un vault Git natif (clone éphémère uniquement si le commit a changé)." }
                 }
             }
         },
         {
             "name": "vault_read",
-            "description": "Lit en toute sécurité une note Markdown d'un vault Obsidian déclaré (anti-path-traversal).",
+            "description": "Lit en toute sécurité une note Markdown d'un vault Obsidian déclaré (local ou Git natif, anti-path-traversal).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1811,7 +1825,8 @@ fn knowledge_tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "vault_id": { "type": "string" },
                     "path": { "type": "string" },
-                    "max_bytes": { "type": "integer" }
+                    "max_bytes": { "type": "integer" },
+                    "refresh": { "type": "boolean", "description": "Vérifie le HEAD distant d'un vault Git natif avant lecture." }
                 }
             }
         },
@@ -2321,7 +2336,7 @@ fn design_tools_catalog() -> Value {
                 "properties": {
                     "project_id": { "type": "string" },
                     "file_path": { "type": "string" },
-                    "node_id": { "type": "string", "description": "Identifiant de nœud ou 'root' (défaut)." },
+                    "node_id": { "type": "string", "description": "Identifiant de nœud à capturer (défaut : premier nœud de premier niveau de la page active)." },
                     "format": { "type": "string", "enum": ["png", "jpeg", "webp", "pdf"] },
                     "scale": { "type": "number" },
                     "output_path": { "type": "string" },

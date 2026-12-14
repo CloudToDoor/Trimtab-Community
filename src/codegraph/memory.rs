@@ -1,9 +1,9 @@
 //! Indexation vectorielle Qdrant (vault Obsidian hors archives + symboles code)
 //! et recherche hybride Qdrant + graphe SQLite (D003, D004, D006, D011).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ use crate::storage::protocol::{insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
 
 const MAX_VAULT_FILE_BYTES: u64 = 256 * 1024;
+const MAX_GIT_VAULT_NOTES: usize = 2_000;
+const MAX_GIT_VAULT_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const GIT_VAULT_LS_REMOTE_TIMEOUT_SECS: u64 = 30;
+const GIT_VAULT_CLONE_TIMEOUT_SECS: u64 = 90;
 const MAX_CHUNK_CHARS: usize = 1200;
 const EMBED_BATCH_SIZE: usize = 16;
 /// Seuil minimal de similarité cosinus pour injecter un résultat vectoriel dans `get_task_context` (D021).
@@ -84,6 +88,8 @@ pub enum MemoryError {
     Io(#[from] std::io::Error),
     #[error("synchronisation interrompue : {0}")]
     Interrupted(String),
+    #[error("erreur synchronisation vault Git : {0}")]
+    GitVault(String),
 }
 
 /// Plafonds de la synchronisation des vecteurs code (V1.9.0).
@@ -176,6 +182,22 @@ pub struct VaultSummary {
     pub name: String,
     pub role: String,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Résultat d'une synchronisation éphémère (D012) d'un vault Git natif vers le cache SQLite WAL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitVaultSyncReport {
+    pub project_id: String,
+    pub vault_id: String,
+    pub commit_sha: String,
+    pub notes_cached: usize,
+    pub skipped_unchanged: bool,
 }
 
 /// Entrée de note Markdown retournée par `vault_list`.
@@ -257,6 +279,11 @@ pub struct SemanticCodeSearchResult {
     pub hits: Vec<SemanticCodeHit>,
 }
 
+type GitVaultLock = Arc<tokio::sync::Mutex<()>>;
+type GitVaultLockMap = Arc<Mutex<HashMap<(String, String), GitVaultLock>>>;
+type CachedGitNoteRow = (String, String, u64);
+type CachedGitNotesPage = (usize, Vec<CachedGitNoteRow>);
+
 /// Orchestrateur de la mémoire vectorielle Qdrant + graphe SQLite.
 #[derive(Clone)]
 pub struct MemoryEngine {
@@ -265,6 +292,7 @@ pub struct MemoryEngine {
     pub(crate) codegraph: CodeGraphEngine,
     pub(crate) qdrant: QdrantClient,
     pub(crate) viz_cache: VizMemoryCache,
+    git_vault_locks: GitVaultLockMap,
 }
 
 impl MemoryEngine {
@@ -281,7 +309,21 @@ impl MemoryEngine {
             codegraph,
             qdrant,
             viz_cache: VizMemoryCache::default(),
+            git_vault_locks: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    fn git_vault_lock(&self, project_id: &str, vault_id: &str) -> GitVaultLock {
+        let key = (project_id.to_string(), vault_id.to_string());
+        match self.git_vault_locks.lock() {
+            Ok(mut guard) => {
+                let entry = guard
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+                Arc::clone(entry)
+            }
+            Err(_) => Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 
     /// Résout le répertoire vault à indexer : utilise `requested` si fourni, sinon `pack.vault_dir`.
@@ -327,16 +369,15 @@ impl MemoryEngine {
                     return Err(MemoryError::InvalidVaultPath(path.display().to_string()));
                 }
             }
-            let target = ResolvedVault {
-                id: vault_id
+            let target = ResolvedVault::local(
+                vault_id
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("default")
-                    .to_string(),
-                name: "Vault explicite".to_string(),
-                path: path.to_path_buf(),
-                role: "docs".to_string(),
-            };
+                    .unwrap_or("default"),
+                "Vault explicite",
+                path.to_path_buf(),
+                "docs",
+            );
             return self.index_vault_list(actor, &pack, &[target], false).await;
         }
 
@@ -381,13 +422,323 @@ impl MemoryEngine {
         vault_dir: &Path,
     ) -> Result<VaultIndexReport, MemoryError> {
         let pack = self.require_pack(project_id)?;
-        let target = ResolvedVault {
-            id: "default".to_string(),
-            name: "Vault principal".to_string(),
-            path: vault_dir.to_path_buf(),
-            role: "docs".to_string(),
-        };
+        let target = ResolvedVault::local(
+            "default",
+            "Vault principal",
+            vault_dir.to_path_buf(),
+            "docs",
+        );
         self.index_vault_list(actor, &pack, &[target], false).await
+    }
+
+    /// Synchronise un vault Git natif (D012 : `git ls-remote` puis clone superficiel borné dans un
+    /// `EphemeralWorkspace` détruit au `Drop`, jeton résolu via `<token_env>_FILE` en priorité D010)
+    /// vers le cache SQLite WAL `vault_notes_cache` (lecture `< 1 ms` pour `vault_list`/`vault_read`).
+    pub async fn sync_git_vault(
+        &self,
+        project_id: &str,
+        vault: &ResolvedVault,
+        force: bool,
+    ) -> Result<GitVaultSyncReport, MemoryError> {
+        let Some(git_url) = vault.git_url.as_deref() else {
+            return Err(MemoryError::InvalidInput(format!(
+                "le vault '{}' n'est pas un vault Git natif",
+                vault.id
+            )));
+        };
+
+        // Déduplication par (project_id, vault_id) : évite les clones parallèles redondants (H4).
+        let vault_mutex = self.git_vault_lock(project_id, &vault.id);
+        let _sync_guard = vault_mutex.lock().await;
+
+        let res = self
+            .sync_git_vault_locked(project_id, vault, git_url, force)
+            .await;
+        if let Err(ref err) = res {
+            let _ = self.record_git_vault_error(project_id, vault, git_url, &err.to_string());
+        }
+        res
+    }
+
+    async fn sync_git_vault_locked(
+        &self,
+        project_id: &str,
+        vault: &ResolvedVault,
+        git_url: &str,
+        force: bool,
+    ) -> Result<GitVaultSyncReport, MemoryError> {
+        let token = match vault.token_env.as_deref() {
+            Some(env_name) => crate::security::resolve_secret(env_name).map_err(|err| {
+                tracing::warn!(
+                    project_id,
+                    vault_id = %vault.id,
+                    token_env = %env_name,
+                    error = %err,
+                    "échec résolution secret vault Git (D010)"
+                );
+                MemoryError::GitVault(format!(
+                    "secret '{env_name}' indisponible ou illisible (vérifiez {env_name}_FILE / {env_name}, D010)"
+                ))
+            })?,
+            None => None,
+        };
+
+        let prev_state = self.read_git_vault_sync_state(project_id, &vault.id)?;
+        let prev_sha = prev_state
+            .as_ref()
+            .map(|(sha, _, _)| sha.clone())
+            .unwrap_or_default();
+        let prev_notes_count = prev_state.as_ref().map_or(0usize, |(_, cnt, _)| *cnt);
+
+        let remote_sha = crate::forge::git_ls_remote_head_async(
+            git_url,
+            None,
+            vault.branch.as_deref(),
+            token.as_deref(),
+            GIT_VAULT_LS_REMOTE_TIMEOUT_SECS,
+        )
+        .await
+        .map_err(MemoryError::GitVault)?;
+
+        if !force
+            && prev_notes_count > 0
+            && !prev_sha.is_empty()
+            && remote_sha.as_deref() == Some(prev_sha.as_str())
+        {
+            return Ok(GitVaultSyncReport {
+                project_id: project_id.to_string(),
+                vault_id: vault.id.clone(),
+                commit_sha: prev_sha,
+                notes_cached: prev_notes_count,
+                skipped_unchanged: true,
+            });
+        }
+
+        let ws = crate::forge::EphemeralWorkspace::create(
+            self.codegraph.work_dir(),
+            project_id,
+            &format!("vault-{}", vault.id),
+        )
+        .map_err(|e| MemoryError::GitVault(e.to_string()))?;
+
+        crate::forge::git_shallow_clone_into_async(
+            git_url,
+            None,
+            vault.branch.as_deref(),
+            token.as_deref(),
+            ws.path(),
+            GIT_VAULT_CLONE_TIMEOUT_SECS,
+        )
+        .await
+        .map_err(MemoryError::GitVault)?;
+
+        let ws_path = ws.path().to_path_buf();
+        let subdir_owned = vault.subdir.clone();
+        let vid_owned = vault.id.clone();
+
+        let (resolved_sha, notes) = tokio::task::spawn_blocking(
+            move || -> Result<(String, Vec<CachedVaultNoteRow>), MemoryError> {
+                let sha = remote_sha.unwrap_or_else(|| read_local_git_head(&ws_path));
+                let scan_root = match subdir_owned.as_deref() {
+                    Some(sub) => {
+                        let joined = ws_path.join(sub);
+                        let canon_ws = std::fs::canonicalize(&ws_path)?;
+                        if !joined.is_dir() {
+                            return Err(MemoryError::GitVault(format!(
+                                "sous-répertoire '{sub}' introuvable dans le dépôt vault '{vid_owned}'"
+                            )));
+                        }
+                        let canon_sub = std::fs::canonicalize(&joined)?;
+                        if !canon_sub.starts_with(&canon_ws) {
+                            return Err(MemoryError::InvalidVaultPath(sub.to_string()));
+                        }
+                        canon_sub
+                    }
+                    None => ws_path.clone(),
+                };
+
+                let files = discover_vault_markdown_files(&scan_root)?;
+                let mut rows = Vec::with_capacity(files.len().min(MAX_GIT_VAULT_NOTES));
+                let mut total_bytes: u64 = 0;
+                for (rel, abs, size_bytes) in files {
+                    if rows.len() >= MAX_GIT_VAULT_NOTES {
+                        break;
+                    }
+                    if total_bytes.saturating_add(size_bytes) > MAX_GIT_VAULT_TOTAL_BYTES {
+                        break;
+                    }
+                    let Ok(content) = std::fs::read_to_string(&abs) else {
+                        continue;
+                    };
+                    total_bytes = total_bytes.saturating_add(size_bytes);
+                    let title = extract_markdown_title_from_str(&content, &rel);
+                    let mut hasher = Sha256::new();
+                    hasher.update(content.as_bytes());
+                    let sha_hex = hex::encode(hasher.finalize());
+                    rows.push(CachedVaultNoteRow {
+                        rel_path: rel,
+                        title,
+                        content,
+                        size_bytes,
+                        content_sha256: sha_hex,
+                    });
+                }
+                Ok((sha, rows))
+            },
+        )
+        .await
+        .map_err(|e| MemoryError::GitVault(format!("lecture vault Git échouée : {e}")))??;
+
+        // `ws` est détruit immédiatement ici (D012), avant l'écriture SQLite.
+        drop(ws);
+
+        let notes_cached = notes.len();
+        self.replace_git_vault_cache(project_id, vault, git_url, &resolved_sha, &notes)?;
+        Ok(GitVaultSyncReport {
+            project_id: project_id.to_string(),
+            vault_id: vault.id.clone(),
+            commit_sha: resolved_sha,
+            notes_cached,
+            skipped_unchanged: false,
+        })
+    }
+
+    fn record_git_vault_error(
+        &self,
+        project_id: &str,
+        vault: &ResolvedVault,
+        git_url: &str,
+        err_msg: &str,
+    ) -> Result<(), MemoryError> {
+        let branch = vault.branch.as_deref().unwrap_or("");
+        let short_err = truncate_chars(err_msg, 300);
+        self.db.with_conn(|conn| -> Result<(), MemoryError> {
+            conn.execute(
+                "INSERT INTO vault_sync_state (project_id, vault_id, git_url, branch, commit_sha, notes_count, last_error, synced_at)
+                 VALUES (?1, ?2, ?3, ?4, '', 0, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 ON CONFLICT(project_id, vault_id) DO UPDATE SET
+                    last_error = excluded.last_error,
+                    synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![project_id, vault.id, git_url, branch, short_err],
+            )
+            .map_err(StorageError::from)?;
+            Ok(())
+        })
+    }
+
+    fn read_git_vault_sync_state(
+        &self,
+        project_id: &str,
+        vault_id: &str,
+    ) -> Result<Option<(String, usize, Option<String>)>, MemoryError> {
+        self.db.with_conn(|conn| {
+            let row: Option<(String, i64, Option<String>)> = conn
+                .query_row(
+                    "SELECT commit_sha, notes_count, last_error FROM vault_sync_state WHERE project_id = ?1 AND vault_id = ?2",
+                    params![project_id, vault_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(StorageError::from)?;
+            Ok(row.map(|(sha, cnt, err)| {
+                (sha, usize::try_from(cnt.max(0)).unwrap_or(0), err)
+            }))
+        })
+    }
+
+    fn replace_git_vault_cache(
+        &self,
+        project_id: &str,
+        vault: &ResolvedVault,
+        git_url: &str,
+        commit_sha: &str,
+        notes: &[CachedVaultNoteRow],
+    ) -> Result<(), MemoryError> {
+        let branch = vault.branch.as_deref().unwrap_or("");
+        let notes_count = i64::try_from(notes.len()).unwrap_or(i64::MAX);
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+            tx.execute(
+                "DELETE FROM vault_notes_cache WHERE project_id = ?1 AND vault_id = ?2",
+                params![project_id, vault.id],
+            )
+            .map_err(StorageError::from)?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO vault_notes_cache
+                         (project_id, vault_id, rel_path, title, content, size_bytes, content_sha256, commit_sha)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    )
+                    .map_err(StorageError::from)?;
+                for n in notes {
+                    let size_i64 = i64::try_from(n.size_bytes).unwrap_or(i64::MAX);
+                    stmt.execute(params![
+                        project_id,
+                        vault.id,
+                        n.rel_path,
+                        n.title,
+                        n.content,
+                        size_i64,
+                        n.content_sha256,
+                        commit_sha,
+                    ])
+                    .map_err(StorageError::from)?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO vault_sync_state (project_id, vault_id, git_url, branch, commit_sha, notes_count, last_error, synced_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 ON CONFLICT(project_id, vault_id) DO UPDATE SET
+                    git_url = excluded.git_url,
+                    branch = excluded.branch,
+                    commit_sha = excluded.commit_sha,
+                    notes_count = excluded.notes_count,
+                    last_error = NULL,
+                    synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![project_id, vault.id, git_url, branch, commit_sha, notes_count],
+            )
+            .map_err(StorageError::from)?;
+            tx.commit().map_err(StorageError::from)?;
+            Ok(())
+        })
+    }
+
+    fn collect_cached_git_vault_chunks(
+        &self,
+        project_id: &str,
+        vault_id: &str,
+    ) -> Result<Vec<VaultChunk>, MemoryError> {
+        let rows: Vec<(String, String)> =
+            self.db
+                .with_conn(|conn| -> Result<Vec<(String, String)>, MemoryError> {
+                    let mut stmt = conn
+                        .prepare_cached(
+                            "SELECT rel_path, content FROM vault_notes_cache
+                             WHERE project_id = ?1 AND vault_id = ?2
+                             ORDER BY rel_path ASC
+                             LIMIT ?3",
+                        )
+                        .map_err(StorageError::from)?;
+                    let limit_i64 = i64::try_from(MAX_GIT_VAULT_NOTES).unwrap_or(2_000);
+                    let mapped = stmt
+                        .query_map(params![project_id, vault_id, limit_i64], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })
+                        .map_err(StorageError::from)?;
+                    let mut out = Vec::new();
+                    for item in mapped {
+                        out.push(item.map_err(StorageError::from)?);
+                    }
+                    Ok(out)
+                })?;
+        let mut chunks = Vec::new();
+        for (rel_path, content) in rows {
+            split_markdown_sections(&rel_path, &content, &mut chunks);
+        }
+        Ok(chunks)
     }
 
     async fn index_vault_list(
@@ -399,10 +750,18 @@ impl MemoryEngine {
     ) -> Result<VaultIndexReport, MemoryError> {
         let project_id = pack.project_id.as_str();
         for v in targets {
-            if !v.path.is_dir() {
+            if !v.is_git() && !v.path.is_dir() {
                 return Err(MemoryError::MissingVaultDir(v.path.clone()));
             }
         }
+        // Synchroniser d'abord tout vault Git natif dans le cache SQLite WAL (D012),
+        // afin que `vault_list`/`vault_read` disposent immédiatement du snapshot même si embeddings = off.
+        for v in targets {
+            if v.is_git() {
+                self.sync_git_vault(project_id, v, false).await?;
+            }
+        }
+
         let embedder = EmbeddingClient::from_profile(pack.inference.docs_embeddings.clone())?;
         if !embedder.is_enabled() {
             return Err(MemoryError::Inference(InferenceError::Disabled));
@@ -429,7 +788,11 @@ impl MemoryEngine {
                 .is_some_and(|c| c.model_fingerprint != model_fp);
             any_model_switched |= model_switched;
 
-            let chunks = collect_vault_chunks(&vault.path)?;
+            let chunks = if vault.is_git() {
+                self.collect_cached_git_vault_chunks(project_id, &vault.id)?
+            } else {
+                collect_vault_chunks(&vault.path)?
+            };
             let vault_hash = hash_vault_chunks(&chunks);
 
             if !model_switched
@@ -556,6 +919,95 @@ impl MemoryEngine {
         })
     }
 
+    /// Variante asynchrone de [`Self::list_vault_notes`] : synchronise à la demande (D012)
+    /// tout vault Git natif non encore présent en cache (ou si `refresh == true`).
+    pub async fn list_vault_notes_synced(
+        &self,
+        project_id: &str,
+        vault_id: Option<&str>,
+        prefix: Option<&str>,
+        limit: usize,
+        refresh: bool,
+    ) -> Result<VaultListResult, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let selected: Vec<ResolvedVault> = match vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(vid) => {
+                let found =
+                    pack.find_vault(vid)
+                        .cloned()
+                        .ok_or_else(|| MemoryError::VaultNotFound {
+                            project_id: project_id.to_string(),
+                            vault_id: vid.to_string(),
+                        })?;
+                vec![found]
+            }
+            None => pack.vaults.clone(),
+        };
+        let is_single_explicit = vault_id.map(str::trim).is_some_and(|s| !s.is_empty());
+        for vault in &selected {
+            if vault.is_git() {
+                let needs_sync = refresh
+                    || self
+                        .read_git_vault_sync_state(project_id, &vault.id)?
+                        .is_none_or(|(sha, cnt, _)| sha.is_empty() && cnt == 0);
+                if needs_sync {
+                    // `force = false` même sur `refresh = true` : vérifie `ls-remote`, ne re-clone
+                    // que si le HEAD distant a changé (D012/D015).
+                    if let Err(err) = self.sync_git_vault(project_id, vault, false).await {
+                        if is_single_explicit && selected.len() == 1 {
+                            return Err(err);
+                        }
+                        tracing::warn!(
+                            project_id,
+                            vault_id = %vault.id,
+                            error = %err,
+                            "synchronisation vault Git échouée (mode dégradé multi-vault)"
+                        );
+                    }
+                }
+            }
+        }
+        self.list_vault_notes(project_id, vault_id, prefix, limit)
+    }
+
+    /// Variante asynchrone de [`Self::read_vault_note`] : synchronise à la demande (D012)
+    /// un vault Git natif si son cache SQLite est vide (ou si `refresh == true`).
+    pub async fn read_vault_note_synced(
+        &self,
+        project_id: &str,
+        vault_id: Option<&str>,
+        note_path: &str,
+        max_bytes: Option<usize>,
+        refresh: bool,
+    ) -> Result<VaultNoteContent, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let vault = match vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(vid) => {
+                pack.find_vault(vid)
+                    .cloned()
+                    .ok_or_else(|| MemoryError::VaultNotFound {
+                        project_id: project_id.to_string(),
+                        vault_id: vid.to_string(),
+                    })?
+            }
+            None => pack
+                .vaults
+                .first()
+                .cloned()
+                .ok_or_else(|| MemoryError::VaultDirNotConfigured(project_id.to_string()))?,
+        };
+        if vault.is_git() {
+            let needs_sync = refresh
+                || self
+                    .read_git_vault_sync_state(project_id, &vault.id)?
+                    .is_none_or(|(sha, cnt, _)| sha.is_empty() && cnt == 0);
+            if needs_sync {
+                self.sync_git_vault(project_id, &vault, false).await?;
+            }
+        }
+        self.read_vault_note(project_id, vault_id, note_path, max_bytes)
+    }
+
     /// Liste les vaults déclarés et leurs notes Markdown (filtrables par `vault_id` et `prefix`, anti-traversal).
     pub fn list_vault_notes(
         &self,
@@ -572,16 +1024,38 @@ impl MemoryEngine {
             None => None,
         };
 
-        let all_vaults: Vec<VaultSummary> = pack
-            .vaults
-            .iter()
-            .map(|v| VaultSummary {
-                id: v.id.clone(),
-                name: v.name.clone(),
-                role: v.role.clone(),
-                available: v.path.is_dir(),
-            })
-            .collect();
+        let mut all_vaults = Vec::with_capacity(pack.vaults.len());
+        for v in &pack.vaults {
+            if v.is_git() {
+                let sync_state = self.read_git_vault_sync_state(project_id, &v.id)?;
+                let (available, commit_sha, last_error) = match sync_state {
+                    Some((sha, cnt, err)) => {
+                        let ok = cnt > 0 || (!sha.is_empty() && err.is_none());
+                        (ok, (!sha.is_empty()).then_some(sha), err)
+                    }
+                    None => (false, None, None),
+                };
+                all_vaults.push(VaultSummary {
+                    id: v.id.clone(),
+                    name: v.name.clone(),
+                    role: v.role.clone(),
+                    available,
+                    source: Some("git".to_string()),
+                    commit_sha,
+                    last_error,
+                });
+            } else {
+                all_vaults.push(VaultSummary {
+                    id: v.id.clone(),
+                    name: v.name.clone(),
+                    role: v.role.clone(),
+                    available: v.path.is_dir(),
+                    source: Some("local".to_string()),
+                    commit_sha: None,
+                    last_error: None,
+                });
+            }
+        }
 
         let selected: Vec<&ResolvedVault> = match vault_id.map(str::trim).filter(|s| !s.is_empty())
         {
@@ -602,6 +1076,30 @@ impl MemoryEngine {
         let mut truncated = false;
 
         for vault in selected {
+            if vault.is_git() {
+                let remaining = cap.saturating_sub(notes.len());
+                let (vault_total, cached) = self.list_cached_git_vault_notes(
+                    project_id,
+                    &vault.id,
+                    clean_prefix.as_deref(),
+                    remaining,
+                )?;
+                total_notes += vault_total;
+                if vault_total > cached.len() {
+                    truncated = true;
+                }
+                for (rel, title, size_bytes) in cached {
+                    notes.push(VaultNoteEntry {
+                        vault_id: vault.id.clone(),
+                        vault_name: vault.name.clone(),
+                        role: vault.role.clone(),
+                        path: rel,
+                        title,
+                        size_bytes,
+                    });
+                }
+                continue;
+            }
             if !vault.path.is_dir() {
                 continue;
             }
@@ -638,6 +1136,93 @@ impl MemoryEngine {
         })
     }
 
+    fn list_cached_git_vault_notes(
+        &self,
+        project_id: &str,
+        vault_id: &str,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<CachedGitNotesPage, MemoryError> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(0);
+        let like_pattern = prefix.map(|p| {
+            let escaped = p
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("{escaped}%")
+        });
+        self.db.with_conn(|conn| {
+            let total_i64: i64 = if let Some(ref pat) = like_pattern {
+                conn.query_row(
+                    "SELECT COUNT(1) FROM vault_notes_cache
+                     WHERE project_id = ?1 AND vault_id = ?2 AND rel_path LIKE ?3 ESCAPE '\\'",
+                    params![project_id, vault_id, pat],
+                    |r| r.get(0),
+                )
+                .map_err(StorageError::from)?
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(1) FROM vault_notes_cache
+                     WHERE project_id = ?1 AND vault_id = ?2",
+                    params![project_id, vault_id],
+                    |r| r.get(0),
+                )
+                .map_err(StorageError::from)?
+            };
+            let total = usize::try_from(total_i64.max(0)).unwrap_or(0);
+            if limit_i64 <= 0 || total == 0 {
+                return Ok((total, Vec::new()));
+            }
+            let mut out = Vec::with_capacity(limit.min(total));
+            if let Some(ref pat) = like_pattern {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT rel_path, title, size_bytes FROM vault_notes_cache
+                         WHERE project_id = ?1 AND vault_id = ?2 AND rel_path LIKE ?3 ESCAPE '\\'
+                         ORDER BY rel_path ASC
+                         LIMIT ?4",
+                    )
+                    .map_err(StorageError::from)?;
+                let mapped = stmt
+                    .query_map(params![project_id, vault_id, pat, limit_i64], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(StorageError::from)?;
+                for row in mapped {
+                    let (rel, title, size_i64) = row.map_err(StorageError::from)?;
+                    out.push((rel, title, u64::try_from(size_i64.max(0)).unwrap_or(0)));
+                }
+            } else {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT rel_path, title, size_bytes FROM vault_notes_cache
+                         WHERE project_id = ?1 AND vault_id = ?2
+                         ORDER BY rel_path ASC
+                         LIMIT ?3",
+                    )
+                    .map_err(StorageError::from)?;
+                let mapped = stmt
+                    .query_map(params![project_id, vault_id, limit_i64], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(StorageError::from)?;
+                for row in mapped {
+                    let (rel, title, size_i64) = row.map_err(StorageError::from)?;
+                    out.push((rel, title, u64::try_from(size_i64.max(0)).unwrap_or(0)));
+                }
+            }
+            Ok((total, out))
+        })
+    }
+
     /// Lit en toute sécurité une note Markdown d'un vault déclaré (anti-path-traversal + anti-symlink escape).
     pub fn read_vault_note(
         &self,
@@ -660,11 +1245,50 @@ impl MemoryEngine {
                 .ok_or_else(|| MemoryError::VaultDirNotConfigured(project_id.to_string()))?,
         };
 
+        let clean_rel = sanitize_relative_note_path(note_path)?;
+        let cap_bytes = max_bytes
+            .unwrap_or(MAX_VAULT_FILE_BYTES as usize)
+            .clamp(256, MAX_VAULT_FILE_BYTES as usize);
+
+        if vault.is_git() {
+            let row: Option<(String, i64)> = self.db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT content, size_bytes FROM vault_notes_cache
+                     WHERE project_id = ?1 AND vault_id = ?2 AND rel_path = ?3",
+                    params![project_id, vault.id, clean_rel],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(StorageError::from)
+            })?;
+            let Some((raw_content, size_i64)) = row else {
+                return Err(MemoryError::NoteNotFound(clean_rel));
+            };
+            let size_bytes = u64::try_from(size_i64.max(0)).unwrap_or(raw_content.len() as u64);
+            let raw_bytes = raw_content.as_bytes();
+            let truncated = raw_bytes.len() > cap_bytes;
+            let content = if truncated {
+                let slice = raw_bytes.get(..cap_bytes).unwrap_or(raw_bytes);
+                String::from_utf8_lossy(slice).into_owned()
+            } else {
+                raw_content
+            };
+            return Ok(VaultNoteContent {
+                project_id: project_id.to_string(),
+                vault_id: vault.id.clone(),
+                vault_name: vault.name.clone(),
+                role: vault.role.clone(),
+                path: clean_rel,
+                size_bytes,
+                truncated,
+                content,
+            });
+        }
+
         if !vault.path.is_dir() {
             return Err(MemoryError::MissingVaultDir(vault.path.clone()));
         }
 
-        let clean_rel = sanitize_relative_note_path(note_path)?;
         let candidate = vault.path.join(&clean_rel);
         if !candidate.exists() {
             return Err(MemoryError::NoteNotFound(clean_rel));
@@ -679,9 +1303,6 @@ impl MemoryEngine {
 
         let meta = std::fs::metadata(&canon_target)?;
         let size_bytes = meta.len();
-        let cap_bytes = max_bytes
-            .unwrap_or(MAX_VAULT_FILE_BYTES as usize)
-            .clamp(256, MAX_VAULT_FILE_BYTES as usize);
 
         let raw_bytes = std::fs::read(&canon_target)?;
         let truncated = raw_bytes.len() > cap_bytes;
@@ -1710,6 +2331,44 @@ fn extract_markdown_title(abs_path: &Path, fallback_rel: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(fallback_rel)
         .to_string()
+}
+
+fn extract_markdown_title_from_str(content: &str, fallback_rel: &str) -> String {
+    for line in content.lines().take(25) {
+        let trimmed = line.trim();
+        if let Some(h1) = trimmed.strip_prefix("# ") {
+            let t = h1.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    Path::new(fallback_rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback_rel)
+        .to_string()
+}
+
+struct CachedVaultNoteRow {
+    rel_path: String,
+    title: String,
+    content: String,
+    size_bytes: u64,
+    content_sha256: String,
+}
+
+fn read_local_git_head(repo_dir: &Path) -> String {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .arg("rev-parse")
+        .arg("HEAD")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn split_markdown_sections(rel_path: &str, content: &str, out: &mut Vec<VaultChunk>) {
