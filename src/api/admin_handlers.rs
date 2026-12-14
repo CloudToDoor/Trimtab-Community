@@ -22,9 +22,9 @@ use crate::inference::{
 };
 use crate::mcp::tools_catalog;
 use crate::pack::{
-    is_allowed_pack_file, promote_pack_to_overlay, update_single_pack_file,
-    validate_and_render_draft, write_project_pack_to_data_dir, PackRegistry, PackSource,
-    PackWriteError, ProjectPackDraft, ALLOWED_PACK_FILES,
+    is_allowed_pack_file, parse_and_validate_yaml_import, promote_pack_to_overlay,
+    update_single_pack_file, validate_and_render_draft, write_project_pack_to_data_dir,
+    PackRegistry, PackSource, PackWriteError, ProjectPackDraft, ALLOWED_PACK_FILES,
 };
 use crate::storage::backup::BackupSnapshot;
 use crate::storage::protocol::{insert_audit, AuditEntry};
@@ -226,6 +226,42 @@ pub async fn validate_project_draft(
     let target_dir = state.config.data_packs_dir().join(draft.project_id.trim());
     let (_, report) = validate_and_render_draft(&draft, &target_dir);
     Ok(Json(json!(report)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ParseYamlImportBody {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+/// `POST /v1/admin/projects/parse-yaml` : analyse, valide (liste blanche + zéro-secret D010) et
+/// prépare l'aperçu/diff d'un ou plusieurs fichiers `.yaml` importés depuis l'UI sans écrire sur disque.
+pub async fn parse_project_yaml_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ParseYamlImportBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let existing = body
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|id| state.packs.get(id));
+    let target_dir = body
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| state.config.data_packs_dir().join(id))
+        .unwrap_or_else(|| state.config.data_packs_dir());
+
+    let preview = parse_and_validate_yaml_import(&body.files, existing.as_deref(), &target_dir);
+    Ok(Json(json!(preview)))
 }
 
 /// `POST /v1/admin/projects` : crée un nouveau projet dans `/data/packs` et recharge à chaud (humain uniquement, D010).
@@ -1051,13 +1087,22 @@ pub async fn discover_local_models(
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let preset = q.preset.as_deref().unwrap_or("lmstudio").trim();
-    let (kind, default_url) = if preset.eq_ignore_ascii_case("ollama") {
-        (LocalServerKind::Ollama, "http://host.docker.internal:11434")
-    } else {
-        (
+    let (kind, default_url) = match preset.to_ascii_lowercase().as_str() {
+        "ollama" => (LocalServerKind::Ollama, "http://host.docker.internal:11434"),
+        "llamacpp" | "llama.cpp" | "llama-cpp" | "openai_compat" | "vllm" | "localai"
+        | "litellm" => (
+            LocalServerKind::OpenaiCompat,
+            "http://host.docker.internal:8080/v1",
+        ),
+        "openai" => (LocalServerKind::OpenaiCompat, "https://api.openai.com/v1"),
+        "openrouter" => (
+            LocalServerKind::OpenaiCompat,
+            "https://openrouter.ai/api/v1",
+        ),
+        _ => (
             LocalServerKind::LmStudio,
             "http://host.docker.internal:1234/v1",
-        )
+        ),
     };
     let base_url = q
         .base_url
@@ -1124,6 +1169,12 @@ pub async fn inspect_project_inference_models(
                 Some(LocalServerKind::LmStudio)
             } else if prof.protocol == crate::inference::InferenceProtocol::Ollama {
                 Some(LocalServerKind::Ollama)
+            } else if matches!(
+                prof.protocol,
+                crate::inference::InferenceProtocol::OpenaiCompat
+                    | crate::inference::InferenceProtocol::OpenaiResponses
+            ) {
+                Some(LocalServerKind::OpenaiCompat)
             } else {
                 None
             }

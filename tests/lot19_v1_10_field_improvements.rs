@@ -950,3 +950,202 @@ rules:
         Duration::from_secs(1),
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lot3_yaml_import_zero_secret_and_llamacpp_v1_models_discovery() {
+    use axum::routing::get;
+    use axum::Json as AxumJson;
+
+    let tmp = tempdir().expect("tempdir");
+    let (state, app) = build_state(tmp.path(), None);
+
+    // 1. Agent refusé sur POST /v1/admin/projects/parse-yaml (D010)
+    let (st_forb, _) = http_json(
+        &app,
+        "POST",
+        "/v1/admin/projects/parse-yaml",
+        "agent",
+        Some("s1"),
+        Some(json!({ "files": { "rules.yaml": "version: 1\nrules: []\n" } })),
+    )
+    .await;
+    assert_eq!(st_forb, StatusCode::FORBIDDEN);
+
+    // 2. Contrôle zéro-secret D010 : un jeton ou une clé secrète en clair est refusé, tandis que *_env passe
+    let (st_sec, sec_res) = http_json(
+        &app,
+        "POST",
+        "/v1/admin/projects/parse-yaml",
+        "human",
+        None,
+        Some(json!({
+            "project_id": "demo",
+            "files": {
+                "repos.yaml": "version: 1\nrepositories:\n  - id: r1\n    source:\n      provider: github\n      clone_url: https://user:secretpass@github.com/org/repo.git\n      repo: org/repo\n"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_sec, StatusCode::OK);
+    assert_eq!(
+        sec_res["valid"], false,
+        "un secret en clair doit être refusé : {sec_res}"
+    );
+
+    let (st_tok, tok_res) = http_json(
+        &app,
+        "POST",
+        "/v1/admin/projects/parse-yaml",
+        "human",
+        None,
+        Some(json!({
+            "files": {
+                "inference.yaml": "version: 1\ninference:\n  advisor:\n    preset: openai\n    model: gpt-4o\n    api_key: sk-proj-supersecret123456\n"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_tok, StatusCode::OK);
+    assert_eq!(
+        tok_res["valid"], false,
+        "api_key en clair doit être refusée : {tok_res}"
+    );
+
+    // 3. Import YAML valide avec `token_env` légitime + création projet via `raw_yaml_files`
+    let imported_rules = r#"version: 1
+rules:
+  - id: R-IMP-01
+    title: "Règle importée depuis fichier YAML"
+    level: must
+    always: true
+    scope:
+      domains: ["*"]
+    instruction: "Validée en direct avant écriture."
+"#;
+    let imported_repos = r#"version: 1
+repositories:
+  - id: app
+    source:
+      provider: github
+      clone_url: "https://github.com/example/app.git"
+      repo: example/app
+      token_env: GITHUB_TOKEN
+    codegraph:
+      enabled: true
+"#;
+    let (st_parse, parse_res) = http_json(
+        &app,
+        "POST",
+        "/v1/admin/projects/parse-yaml",
+        "human",
+        None,
+        Some(json!({
+            "project_id": "demo",
+            "files": {
+                "rules.yaml": imported_rules,
+                "repos.yaml": imported_repos
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_parse, StatusCode::OK, "{parse_res}");
+    assert_eq!(parse_res["valid"], true, "{parse_res}");
+    assert_eq!(parse_res["parsed"]["rules"][0]["id"], "R-IMP-01");
+    assert_eq!(parse_res["parsed"]["repos"][0]["id"], "app");
+    assert_eq!(parse_res["diffs"].as_array().expect("diffs").len(), 2);
+
+    // Création d'un projet avec `raw_yaml_files` -> persistance dans /data/packs et rechargement à chaud
+    let (st_create, create_res) = http_json(
+        &app,
+        "POST",
+        "/v1/admin/projects",
+        "human",
+        None,
+        Some(json!({
+            "project_id": "chalet-import",
+            "name": "Chalet Import",
+            "description": "Créé via import YAML",
+            "raw_yaml_files": {
+                "rules.yaml": imported_rules,
+                "repos.yaml": imported_repos
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_create,
+        StatusCode::CREATED,
+        "create failed: {create_res}"
+    );
+    let loaded = state
+        .packs
+        .get("chalet-import")
+        .expect("projet rechargé à chaud");
+    assert!(loaded
+        .rules
+        .as_ref()
+        .expect("rules")
+        .rules
+        .iter()
+        .any(|r| r.id == "R-IMP-01"));
+    assert!(loaded.repos.find_by_id("app").is_some());
+
+    // 4. Découverte modèles llama.cpp / OpenAI-compat (/api/v1/models -> 404, repli automatique sur /v1/models)
+    let mock_llama = axum::Router::new()
+        .route("/api/v1/models", get(|| async { StatusCode::NOT_FOUND }))
+        .route(
+            "/v1/models",
+            get(|| async {
+                AxumJson(json!({
+                    "object": "list",
+                    "data": [
+                        { "id": "qwen2.5-coder-14b-q4_k_m.gguf", "object": "model", "meta": { "n_ctx_train": 32768 } },
+                        { "id": "nomic-embed-text-v1.5.gguf", "object": "model" }
+                    ]
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_llama).await;
+    });
+
+    // Preset explicite `llamacpp`
+    let (st_lc, disc_lc) = http_json(
+        &app,
+        "GET",
+        &format!("/v1/admin/inference/discover?preset=llamacpp&base_url=http://{addr}/v1"),
+        "human",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_lc, StatusCode::OK, "{disc_lc}");
+    assert_eq!(disc_lc["reachable"], true, "{disc_lc}");
+    assert_eq!(disc_lc["server_kind"], "openai_compat");
+    let models_lc = disc_lc["models"].as_array().expect("models");
+    assert_eq!(models_lc.len(), 2);
+    assert_eq!(models_lc[0]["id"], "qwen2.5-coder-14b-q4_k_m.gguf");
+    assert_eq!(models_lc[0]["model_type"], "llm");
+    assert_eq!(models_lc[0]["max_context_length"], 32768);
+    assert_eq!(models_lc[1]["model_type"], "embeddings");
+
+    // Repli automatique sur `/v1/models` même quand le preset `lmstudio` reçoit 404 sur `/api/v1/models`
+    let (st_fb, disc_fb) = http_json(
+        &app,
+        "GET",
+        &format!("/v1/admin/inference/discover?preset=lmstudio&base_url=http://{addr}/v1"),
+        "human",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_fb, StatusCode::OK, "{disc_fb}");
+    assert_eq!(disc_fb["reachable"], true, "{disc_fb}");
+    assert_eq!(disc_fb["models"].as_array().expect("models").len(), 2);
+
+    srv.abort();
+}

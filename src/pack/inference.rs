@@ -281,7 +281,8 @@ fn preset_defaults(preset: &str) -> (InferenceProtocol, Option<&'static str>) {
             InferenceProtocol::OpenaiCompat,
             Some("http://host.docker.internal:1234/v1"),
         ),
-        "vllm" | "llamacpp" | "localai" | "litellm" => (
+        "vllm" | "llamacpp" | "llama.cpp" | "llama-cpp" | "openai_compat" | "localai"
+        | "litellm" => (
             InferenceProtocol::OpenaiCompat,
             Some("http://host.docker.internal:8000/v1"),
         ),

@@ -553,6 +553,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/admin/projects/parse-yaml",
+        &[(
+            "post",
+            "Analyse, valide (zéro-secret D010 + parseurs canoniques) et calcule l'aperçu/diff d'un ou plusieurs fichiers .yaml importés depuis l'UI (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/projects/{project_id}",
         &[(
             "put",

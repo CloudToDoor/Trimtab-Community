@@ -473,6 +473,10 @@ pub fn router(state: AppState) -> Router {
             post(admin_handlers::validate_project_draft),
         )
         .route(
+            "/v1/admin/projects/parse-yaml",
+            post(admin_handlers::parse_project_yaml_import),
+        )
+        .route(
             "/v1/admin/projects/{project_id}",
             put(admin_handlers::update_project_pack),
         )

@@ -31,9 +31,10 @@ pub use repos::{
 pub use resources::{ResourceCategory, ResourceDef, ResourceFilter, ResourceStatus, ResourcesSpec};
 pub use rules::{ProfileSelector, RuleDef, RuleLevel, RuleScope, RulesSpec, StageSelector};
 pub use writer::{
-    upsert_resource_in_writable_pack, validate_and_render_draft, write_project_pack_to_data_dir,
-    InferenceDraft, PackValidationReport, PackWriteError, ProfileGatesDraft, ProjectPackDraft,
-    ProtocolDraft,
+    detect_inline_yaml_secret, parse_and_validate_yaml_import, upsert_resource_in_writable_pack,
+    validate_and_render_draft, write_project_pack_to_data_dir, InferenceDraft,
+    PackValidationReport, PackWriteError, ProfileGatesDraft, ProjectPackDraft, ProtocolDraft,
+    YamlImportFileDiff, YamlImportPreview,
 };
 
 #[derive(Debug, Error)]

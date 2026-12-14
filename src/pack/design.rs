@@ -206,8 +206,12 @@ fn sanitize_binary_name(
 impl DesignSpec {
     pub fn load_from_file(pack_dir: &Path, path: &Path) -> Result<Self, PackError> {
         let raw_text = std::fs::read_to_string(path)?;
+        Self::parse_str(pack_dir, &raw_text, path)
+    }
+
+    pub fn parse_str(pack_dir: &Path, raw_text: &str, path: &Path) -> Result<Self, PackError> {
         let raw: RawDesignConfig =
-            serde_yaml_ng::from_str(&raw_text).map_err(|source| PackError::Yaml {
+            serde_yaml_ng::from_str(raw_text).map_err(|source| PackError::Yaml {
                 path: path.to_path_buf(),
                 source,
             })?;

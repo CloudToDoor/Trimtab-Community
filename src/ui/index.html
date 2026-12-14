@@ -918,6 +918,40 @@
             <button class="tab" data-wstep="6">6. Modèles IA</button>
           </div>
 
+          <div id="wizYamlDropzone" class="item-card" style="border-style:dashed;gap:8px">
+            <div class="between" style="flex-wrap:wrap;gap:8px">
+              <div>
+                <strong>Importer YAML / dossier <span class="mono">pack/</span></strong>
+                <div class="meta">Glissez-déposez un ou plusieurs <span class="mono">.yaml</span> (<span class="mono">rules</span>, <span class="mono">protocols</span>, <span class="mono">repos</span>, <span class="mono">resources</span>, <span class="mono">inference</span>, <span class="mono">design</span>, <span class="mono">exec</span>, <span class="mono">pack</span>) — validation live &amp; contrôle zéro-secret D010.</div>
+              </div>
+              <div class="row" style="flex-wrap:wrap">
+                <input type="file" id="wizYamlFilesInput" accept=".yaml,.yml" multiple style="display:none">
+                <input type="file" id="wizYamlDirInput" webkitdirectory multiple style="display:none">
+                <button type="button" class="xs" id="btnWizImportFiles">Fichier(s) .yaml</button>
+                <button type="button" class="xs" id="btnWizImportDir">Dossier pack/</button>
+                <button type="button" class="xs ghost" id="btnWizTogglePaste">Coller YAML</button>
+              </div>
+            </div>
+            <div id="wizYamlPasteBox" style="display:none;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--line)">
+              <div class="row" style="flex-wrap:wrap">
+                <select id="wizYamlTargetFile" style="width:170px">
+                  <option value="pack.yaml">pack.yaml</option>
+                  <option value="protocols.yaml">protocols.yaml</option>
+                  <option value="rules.yaml">rules.yaml</option>
+                  <option value="repos.yaml">repos.yaml</option>
+                  <option value="resources.yaml">resources.yaml</option>
+                  <option value="inference.yaml">inference.yaml</option>
+                  <option value="design.yaml">design.yaml</option>
+                  <option value="exec.yaml">exec.yaml</option>
+                </select>
+                <button type="button" class="xs ok" id="btnWizApplyPaste">Valider &amp; importer</button>
+                <button type="button" class="xs ghost" id="btnWizCancelPaste">Fermer</button>
+              </div>
+              <textarea id="wizYamlPasteText" class="mono" rows="6" placeholder="Collez ici le contenu YAML (aucun secret en clair : utilisez *_env / *_FILE)…"></textarea>
+            </div>
+            <div id="wizYamlImportSummary"></div>
+          </div>
+
           <div id="wizStep-1" class="wiz-pane" style="display:flex;flex-direction:column;gap:12px">
             <div class="grid-2" style="gap:10px">
               <div class="field"><label>Identifiant (slug)</label><input id="wizProjectId" placeholder="ex. mon-produit"></div>
@@ -1010,7 +1044,7 @@
           </div>
 
           <div id="wizStep-6" class="wiz-pane" style="display:none;flex-direction:column;gap:12px">
-            <div class="meta">Connectez vos modèles locaux (LM Studio, Ollama) ou API cloud sans stocker aucune clé.</div>
+            <div class="meta">Connectez vos modèles locaux (LM Studio, Ollama, llama.cpp / OpenAI-compatible) ou API cloud sans stocker aucune clé.</div>
             <div class="item-card">
               <div class="between">
                 <strong>Embeddings Code &amp; Docs</strong>
@@ -1021,6 +1055,8 @@
                   <option value="off">Désactivé (100 % déterministe)</option>
                   <option value="lmstudio">LM Studio (local)</option>
                   <option value="ollama">Ollama (local)</option>
+                  <option value="llamacpp">llama.cpp / OpenAI-compatible (local)</option>
+                  <option value="openai_compat">OpenAI-compatible (/v1/models)</option>
                   <option value="openai">OpenAI API</option>
                   <option value="huggingface">HuggingFace / TEI</option>
                 </select>
@@ -1049,6 +1085,8 @@
                   <option value="off">Désactivé (structuré)</option>
                   <option value="lmstudio">LM Studio (local)</option>
                   <option value="ollama">Ollama (local)</option>
+                  <option value="llamacpp">llama.cpp / OpenAI-compatible (local)</option>
+                  <option value="openai_compat">OpenAI-compatible (/v1/models)</option>
                   <option value="openai">OpenAI API</option>
                   <option value="anthropic">Anthropic Claude</option>
                   <option value="gemini">Google Gemini</option>
