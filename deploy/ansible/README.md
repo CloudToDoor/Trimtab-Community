@@ -69,7 +69,7 @@ Toutes sont dans [`roles/trimtab/defaults/main.yml`](roles/trimtab/defaults/main
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `trimtab_version` / `trimtab_image` | `v1.10.0` / `ghcr.io/thibautchoppy/trimtab:<version>` | image ; épinglez un digest en production |
+| `trimtab_version` / `trimtab_image` | `v1.11.0` / `ghcr.io/thibautchoppy/trimtab:<version>` | image ; épinglez un digest en production |
 | `trimtab_bind_address` | `127.0.0.1` | adresse d'écoute sur la cible |
 | `trimtab_tls_domain` | vide | active Caddy et HTTPS |
 | `trimtab_oidc_issuer` | vide | OIDC, obligatoire pour exposer |

@@ -2,7 +2,7 @@ apiVersion: v2
 name: trimtab
 type: application
 version: 0.1.0
-appVersion: "v1.10.0"
+appVersion: "v1.11.0"
 description: Trimtab, the deterministic governance engine for AI agents (tasks, human gates, code graph, MCP), with its Qdrant, hardened by default.
 # Floor set by the core APIs the chart renders (autoscaling/v2, policy/v1). The Gateway API
 # resources additionally need the gateway.networking.k8s.io CRDs installed in the cluster.
@@ -12,7 +12,7 @@ deprecated: false
 annotations:
   artifacthub.io/images: |
     - name: trimtab
-      image: ghcr.io/thibautchoppy/trimtab:v1.10.0
+      image: ghcr.io/thibautchoppy/trimtab:v1.11.0
     - name: qdrant
       image: docker.io/qdrant/qdrant:v1.13.6-unprivileged
 keywords:
