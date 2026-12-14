@@ -1148,4 +1148,54 @@ repositories:
     assert_eq!(disc_fb["models"].as_array().expect("models").len(), 2);
 
     srv.abort();
+
+    // 5. Kit d'onboarding complet v1.11.1 (GET /v1/admin/bootstrap) + boucle protocole dans MCP initialize
+    let (st_boot, boot) = http_json(
+        &app,
+        "GET",
+        "/v1/admin/bootstrap?project_id=chalet-import&api_url=http://192.168.1.50:7420",
+        "human",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_boot, StatusCode::OK, "{boot}");
+    assert_eq!(boot["project_name"], "Chalet Import");
+    assert!(boot["agents_md"].as_str().unwrap_or("").contains("Tour 0"));
+    assert!(boot["onboarding_prompt"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Chalet Import"));
+    assert!(boot["sync_script_bash"]
+        .as_str()
+        .unwrap_or("")
+        .contains("VAULT_GIT_DIR"));
+    assert!(boot["sync_script_ps1"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Register-ScheduledTask"));
+    assert!(boot["remote_sync_compose"]
+        .as_str()
+        .unwrap_or("")
+        .contains("git-sync"));
+    assert!(boot["preflight_check_prompt"]
+        .as_str()
+        .unwrap_or("")
+        .contains("PRÊT POUR CODER"));
+
+    let (st_init, init_resp) = http_json(
+        &app,
+        "POST",
+        "/mcp",
+        "agent",
+        Some("s-init"),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })),
+    )
+    .await;
+    assert_eq!(st_init, StatusCode::OK);
+    let instr = init_resp["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        instr.contains("Tour 0") && instr.contains("get_task_context"),
+        "initialize.instructions doit embarquer la boucle protocole Trimtab : {instr}"
+    );
 }

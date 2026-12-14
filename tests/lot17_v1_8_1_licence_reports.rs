@@ -510,7 +510,15 @@ async fn commercial_edition_keeps_self_report_off_until_an_admin_enables_it() {
     assert_eq!(refused["error"], "report_disabled");
 
     let init = mcp(&app, "initialize", json!({})).await;
-    assert!(init["result"].get("instructions").is_none());
+    let init_instr = init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(
+        init_instr.contains("get_task_context"),
+        "la boucle protocole Trimtab doit toujours figurer dans initialize.instructions"
+    );
+    assert!(
+        !init_instr.contains("report_trimtab_issue"),
+        "en édition commerciale avec self_report désactivé, aucune consigne de rapport auto ne doit apparaître"
+    );
 
     // Un agent ne peut pas activer l'option ; un humain (administrateur en mode local) le peut.
     let (st, _) = send(

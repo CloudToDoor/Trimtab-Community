@@ -1123,16 +1123,66 @@
 
       <div class="panel" id="wizQuickBootstrap">
         <div class="panel-head">
-          <h2 class="panel-title">Connecter vos agents IA — <span class="badge accent" id="wizBootProj">—</span></h2>
-          <div class="row">
+          <h2 class="panel-title">Connecter &amp; démarrer votre projet — <span class="badge accent" id="wizBootProj">—</span></h2>
+          <div class="row" style="flex-wrap:wrap">
             <button class="sm" id="btnWizCopyAgents">Copier AGENTS.md</button>
             <button class="sm" id="btnWizCopyClaude">Copier CLAUDE.md</button>
             <button class="sm primary" id="btnWizCopyMcp">Copier config MCP</button>
           </div>
         </div>
-        <div class="grid-2">
+        <div class="segmented" id="wizBootTabs" style="width:100%;flex-wrap:wrap;margin-bottom:10px">
+          <button type="button" class="tab active" data-bkit="agents">AGENTS.md &amp; MCP</button>
+          <button type="button" class="tab" data-bkit="onboarding">1. Pré-prompt Bootstrap (IA)</button>
+          <button type="button" class="tab" data-bkit="sync">2. Sync Local ↔ Distant (Bash / PS1 / Compose)</button>
+          <button type="button" class="tab" data-bkit="preflight">3. Prompt Check Total (avant de coder)</button>
+        </div>
+
+        <div id="wizBootPane-agents" class="grid-2">
           <pre id="wizBootAgentsPre">Chargement…</pre>
           <pre id="wizBootMcpPre">Chargement…</pre>
+        </div>
+
+        <div id="wizBootPane-onboarding" style="display:none;flex-direction:column;gap:8px">
+          <div class="between" style="flex-wrap:wrap;gap:8px">
+            <div class="meta">Collez ce pré-prompt dans votre agent pour créer proprement le dépôt code, le Vault Obsidian (hors Drive), le dossier <span class="mono">pack/</span> à importer et le rappel PAT minimal.</div>
+            <button type="button" class="sm primary" id="btnWizCopyOnboarding">Copier le pré-prompt</button>
+          </div>
+          <pre id="wizBootOnboardingPre" style="max-height:360px;overflow:auto">Chargement…</pre>
+        </div>
+
+        <div id="wizBootPane-sync" style="display:none;flex-direction:column;gap:10px">
+          <div class="between" style="flex-wrap:wrap;gap:8px">
+            <div class="meta">Scripts autonomes d'initialisation &amp; synchronisation local ↔ distant (<span class="mono">--git-dir</span> hors Drive/Cloud + sidecar <span class="mono">git-sync</span> pour Trimtab standalone distant).</div>
+            <div class="row" style="flex-wrap:wrap">
+              <button type="button" class="sm" id="btnWizCopySyncSh">Copier Bash (.sh)</button>
+              <button type="button" class="sm" id="btnWizDownloadSyncSh">Télécharger .sh</button>
+              <button type="button" class="sm" id="btnWizCopySyncPs1">Copier PowerShell (.ps1)</button>
+              <button type="button" class="sm" id="btnWizDownloadSyncPs1">Télécharger .ps1</button>
+              <button type="button" class="sm ghost" id="btnWizCopyRemoteCompose">Copier Compose git-sync</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div class="meta" style="margin-bottom:4px"><strong>Linux / macOS — Bash</strong></div>
+              <pre id="wizBootSyncShPre" style="max-height:280px;overflow:auto">Chargement…</pre>
+            </div>
+            <div>
+              <div class="meta" style="margin-bottom:4px"><strong>Windows — PowerShell</strong></div>
+              <pre id="wizBootSyncPs1Pre" style="max-height:280px;overflow:auto">Chargement…</pre>
+            </div>
+          </div>
+          <div>
+            <div class="meta" style="margin-bottom:4px"><strong>Serveur Trimtab standalone distant — sidecar Docker <span class="mono">git-sync</span> (lecture seule)</strong></div>
+            <pre id="wizBootRemoteComposePre" style="max-height:220px;overflow:auto">Chargement…</pre>
+          </div>
+        </div>
+
+        <div id="wizBootPane-preflight" style="display:none;flex-direction:column;gap:8px">
+          <div class="between" style="flex-wrap:wrap;gap:8px">
+            <div class="meta">À envoyer dans votre nouvel agent dédié au projet <strong>avant</strong> le vrai prompt de développement : valide MCP, règles custom, vault Qdrant, CodeGraph et Git.</div>
+            <button type="button" class="sm ok" id="btnWizCopyPreflight">Copier le Check Total</button>
+          </div>
+          <pre id="wizBootPreflightPre" style="max-height:360px;overflow:auto">Chargement…</pre>
         </div>
       </div>
 

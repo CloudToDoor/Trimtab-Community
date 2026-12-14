@@ -48,11 +48,15 @@ pub async fn handle_mcp_http(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            // V1.8.1 : obligations de rapport automatique annoncées dès la poignée de main.
-            if let (Some(obj), Some(text)) =
-                (result.as_object_mut(), state.reporting.mcp_instructions())
-            {
-                obj.insert("instructions".to_string(), json!(text));
+            // Protocole Trimtab obligatoire (v1.11.1) + éventuelles obligations de rapport auto (v1.8.1).
+            if let Some(obj) = result.as_object_mut() {
+                let mut combined =
+                    crate::cli::bootstrap::MCP_PROTOCOL_LOOP_INSTRUCTIONS.to_string();
+                if let Some(report_text) = state.reporting.mcp_instructions() {
+                    combined.push_str("\n\n");
+                    combined.push_str(&report_text);
+                }
+                obj.insert("instructions".to_string(), json!(combined));
             }
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
