@@ -1,0 +1,55 @@
+title: "[Idée] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Espace ouvert pour proposer et affiner une idée d'évolution avant d'ouvrir une issue ou une Pull Request.
+        Merci de respecter le [`CODE_OF_CONDUCT.md`](https://github.com/ThibautChoppy/Trimtab/blob/main/CODE_OF_CONDUCT.md) et de ne publier aucun secret.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Zone concernée
+      options:
+        - Noyau protocole / tâches / portes
+        - Outils MCP & intégration agents IA
+        - Graphe de code AST & mémoire sémantique
+        - Vaults Obsidian & documentation
+        - Packs de règles / profils
+        - Conseiller IA / Tech Radar
+        - Réplication multi-forges
+        - Studio Design OpenPencil
+        - Exécution distante Zero Trust (exec)
+        - Déploiement (Docker / Ansible / Helm)
+        - Interface web / UX
+        - Autre
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problème ou cas d'usage
+      description: Quel besoin concret rencontrez-vous aujourd'hui ?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Piste ou solution envisagée
+      description: Comportement souhaité, outil MCP, option de pack, vue UI ou amélioration d'exploitation.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives ou compromis envisagés
+      description: Solutions de contournement actuelles ou autres pistes (optionnel).
+    validations:
+      required: false
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Alignement avec les principes Trimtab
+      options:
+        - label: La proposition reste déterministe et préserve la séparation `human` vs `agent`.
+        - label: Elle reste sobre (matériel contraint, pas de dépendance lourde sans justification, zéro CDN).

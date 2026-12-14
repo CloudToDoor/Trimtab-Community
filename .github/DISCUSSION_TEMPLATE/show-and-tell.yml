@@ -1,0 +1,33 @@
+title: "[Partage] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Partagez avec la communauté un pack de règles, un déploiement (Docker, Ansible, Helm), un workflow d'agent IA ou un retour d'expérience avec **Trimtab** !
+        Pensez à retirer tout secret, domaine privé ou donnée sensible avant publication.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Type de partage
+      options:
+        - Pack de règles / protocole métier
+        - Workflow avec agents IA (Claude, Cursor, Codex, Antigravity…)
+        - Déploiement / infrastructure (Docker, Ansible, Helm, OIDC)
+        - Intégration MCP / outillage
+        - Retour d'expérience / autre
+    validations:
+      required: true
+  - type: textarea
+    id: presentation
+    attributes:
+      label: Présentation & contexte
+      description: Ce que vous avez mis en place, votre stack et ce qui fonctionne bien (ou moins bien).
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Extraits, captures ou liens utiles
+      description: Exemples de YAML, commandes, captures d'écran ou lien vers un dépôt public (sans secrets).
+    validations:
+      required: false

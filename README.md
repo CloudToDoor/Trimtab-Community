@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
+  <a href="https://github.com/ThibautChoppy/Trimtab/discussions"><img src="https://img.shields.io/github/discussions/ThibautChoppy/Trimtab?style=flat-square&label=Discussions&color=8B5CF6&labelColor=0B0B0D" alt="GitHub Discussions"></a>
   <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/par-CloudToDoor.fr-FFFFFF?style=flat-square&labelColor=0B0B0D" alt="Par CloudToDoor"></a>
 </p>
 
@@ -536,5 +537,6 @@ Découvrir la démarche et les offres souveraines & professionnelles : **[https:
   - **Payant** pour toute utilisation commerciale, professionnelle, freelance facturée, interne en entreprise ou SaaS : voir [**COMMERCIAL-LICENSE.md**](COMMERCIAL-LICENSE.md) ou contactez-nous via **[cloudtodoor.fr](https://cloudtodoor.fr)**.
 - **Sécurité** : consultez [`SECURITY.md`](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
 - **Contributions** : consultez [`CONTRIBUTING.md`](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
-- **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et idées passent par les [modèles d'issues](https://github.com/ThibautChoppy/Trimtab/issues/new/choose).
+- **Communauté & Discussions** : questions (Q&A), idées, partage de packs et retours d'expérience sur les [GitHub Discussions](https://github.com/ThibautChoppy/Trimtab/discussions).
+- **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et demandes suivies passent par les [modèles d'issues](https://github.com/ThibautChoppy/Trimtab/issues/new/choose).
 - **Remerciements** : le chart Helm de [`deploy/helm/trimtab`](deploy/helm/trimtab) repose sur le gabarit de chart de **[This-Is-Tobi](https://github.com/this-is-tobi)** ([`this-is-tobi/helm-charts`](https://github.com/this-is-tobi/helm-charts/tree/main/template)), repris fidèlement : merci à lui. Le studio design embarque [OpenPencil](https://github.com/ZSeven-W/openpencil) (MIT).

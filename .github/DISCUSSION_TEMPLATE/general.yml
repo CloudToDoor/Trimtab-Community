@@ -1,0 +1,16 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Espace d'échange libre autour de **Trimtab**, de la gouvernance d'agents IA, du graphe de code et des pratiques souveraines.
+        - Question technique avec réponse attendue → préférez la catégorie **Q&A**
+        - Bug reproductible → [Signaler un bug](https://github.com/ThibautChoppy/Trimtab/issues/new?template=bug.yml)
+        - Faille de sécurité → [Signalement privé](https://github.com/ThibautChoppy/Trimtab/security/advisories/new)
+        - Merci de respecter le [`CODE_OF_CONDUCT.md`](https://github.com/ThibautChoppy/Trimtab/blob/main/CODE_OF_CONDUCT.md) et de ne publier aucun secret.
+  - type: textarea
+    id: message
+    attributes:
+      label: Votre message
+      description: Lancez le sujet que vous souhaitez aborder avec la communauté.
+    validations:
+      required: true
