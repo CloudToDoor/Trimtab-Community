@@ -1230,7 +1230,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-pub(crate) fn tools_catalog() -> Value {
+pub fn tools_catalog() -> Value {
     let mut base = json!([
         {
             "name": "list_projects",

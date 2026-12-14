@@ -14,6 +14,7 @@ protocol:
     doc:
       required_gates:
         verification->clos:
+          - docs_repo_synchronises
           - vault_synchronise
     pilotage:
       required_gates:
@@ -23,6 +24,7 @@ protocol:
       required_gates:
         verification->clos:
           - docker_tests_verts
+          - docs_repo_synchronises
           - vault_synchronise
     standard:
       required_gates:
@@ -33,6 +35,7 @@ protocol:
           - docker_tests_verts
         verification->clos:
           - git_push_progressif
+          - docs_repo_synchronises
           - vault_synchronise
     critique:
       required_gates:
@@ -45,6 +48,7 @@ protocol:
           - compose_live_healthy
         verification->clos:
           - git_push_progressif
+          - docs_repo_synchronises
           - vault_synchronise
           - validation_humaine_cloture
 
@@ -69,6 +73,9 @@ gates:
   - id: git_push_progressif
     kind: manual
     description: "Commit atomique en français vérifié et poussé sur origin/main sans force-push (D015)."
+  - id: docs_repo_synchronises
+    kind: manual
+    description: "Documentation publique du dépôt synchronisée (README.md badges version & outils MCP + capacités, CHANGELOG.md, SECURITY.md, deploy/**/README.md) et vérifiée par tests/docs_consistency.rs."
   - id: vault_synchronise
     kind: manual
     description: "Notes du vault Obsidian Trimtab synchronisées (Journal, Architecture, PLD, Opérations, Registre — D015)."

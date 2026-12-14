@@ -45,6 +45,16 @@ rules:
       profiles: [leger, standard, critique]
     instruction: "Mettre à jour immédiatement les notes concernées du vault Trimtab Obsidian (04-Decisions/Registre.md, 06-Journal/Journal.md, 02-Produit-PLD/00-PLD.md, 03-Architecture/00-Architecture.md, 05-Operations/00-Operations.md) après chaque livraison ou décision validée."
 
+  - id: R-TRIMTAB-DOCS-REPO
+    title: "Synchronisation obligatoire de la documentation du dépôt (README, CHANGELOG, SECURITY, deploy)"
+    level: must
+    always: true
+    scope:
+      stages: [execution, verification]
+      domains: ["*"]
+      profiles: ["*"]
+    instruction: "Avant tout commit de livraison, PR ou tag de release, synchroniser README.md (badges version et nombre d'outils MCP, tableau des capacités, recettes, CLI), CHANGELOG.md, SECURITY.md et deploy/**/README.md, et vérifier le test automatique tests/docs_consistency.rs."
+
   - id: R-TRIMTAB-DESTR
     title: "Validation explicite avant action irréversible"
     level: must
