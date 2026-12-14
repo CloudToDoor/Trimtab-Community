@@ -2,6 +2,18 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.13.0] — 2026-12-15
+
+### Ajouté
+- **Compagnon local `trimtab-sync` (D022 — crate workspace `crates/trimtab-sync`, zéro impact sur l'image Docker serveur)** :
+  - **Binaire léger Rust pur** (`trimtab-sync-windows-x86_64.exe` et `trimtab-sync-linux-x86_64` publiés avec leurs empreintes `.sha256` dans les GitHub Releases) remplaçant la prolifération de tâches planifiées Windows en usage Trimtab déporté.
+  - **Icône System Tray native Windows** (`System.Windows.Forms.NotifyIcon` intégré, zéro Electron/GTK/WebView2, zéro `unsafe`, zéro alerte RustSec) avec statut visuel en direct, menu contextuel (*Ouvrir*, *Tout synchroniser*, *Pause globale*, *Quitter*) et option **1 seule entrée au démarrage de session Windows** (`TrimtabSyncCompanion`).
+  - **Interface Web locale embarquée (`http://127.0.0.1:7421`)** : direction artistique Apple HIG (thèmes sombre/clair, 0 CDN, flux **SSE temps réel** véritablement asynchrone), protégée par vérification stricte `Host` + port (anti-DNS-rebinding), `Origin`, `Sec-Fetch-Site: cross-site` et jeton CSRF 256 bits CSPRNG (`getrandom`).
+  - **Gestion unifiée des Vaults Obsidian (`--git-dir` hors cloud) et des dépôts Git code** : modes `auto_commit_push`, `monitor_only`, `fetch_only`, `pull_ff_only`, surveillance *file watcher* (`notify` v8) avec debounce réglable + planificateur périodique, verrou *singleflight* par cible, historique persistant JSONL borné avec compaction automatique, et **garde-fou anti-force-push D013** (refspecs complets non forcés `refs/heads/<br>:refs/heads/<br>`, refus de `HEAD` détachée, blocage sur divergence).
+  - **Migration assistée des tâches planifiées Windows existantes** : détection des tâches `Trimtab*` (ex. `TrimtabVaultSync-*`), extraction automatique de `--work-tree` / `--git-dir` depuis les scripts `.ps1`, import 1-clic dans `trimtab-sync`, puis désactivation ou suppression sécurisée des anciennes tâches à la demande.
+  - **Raccordement optionnel au serveur Trimtab déporté** : découverte `/v1/projects` et déclenchement automatique du rafraîchissement `?refresh=true` après chaque push de vault réussi (secrets résolus exclusivement via `<VAR>_FILE` / env, D010).
+- **CI & Releases (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)** : ajout du job natif `windows-latest` (`cargo clippy`, `cargo test`, `cargo build --release` pour `trimtab-sync.exe`) et publication automatisée des binaires compagnons Windows/Linux + `.sha256` sur chaque GitHub Release.
+
 ## [1.12.0] — 2026-12-14
 
 ### Ajouté

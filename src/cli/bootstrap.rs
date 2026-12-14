@@ -270,6 +270,7 @@ if ($InstallScheduledTask) {{
 }}
 
 Write-Host "[4/4] Prêt !" -ForegroundColor Green
+Write-Host "  - Recommandé (v1.13.0)     : utilisez le compagnon graphique 'trimtab-sync' (System Tray + UI locale, remplace les tâches planifiées par projet)"
 Write-Host "  - Synchro manuelle         : powershell -File `"$SyncScript`""
 Write-Host "  - Secret serveur Trimtab   : TRIMTAB_GITHUB_TOKEN_{env_slug} (via *_FILE, droits Contents: read-only)"
 Write-Host "  - Importer le dossier pack : $TrimtabUrl -> Projets & Setup -> Importer dossier pack/"

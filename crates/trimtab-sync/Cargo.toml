@@ -1,0 +1,49 @@
+[package]
+name = "trimtab-sync"
+version = "1.13.0"
+edition = "2021"
+description = "Compagnon local léger (System Tray + UI Web) pour synchroniser les Vaults Obsidian (--git-dir) et dépôts Git vers un Trimtab déporté"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/ThibautChoppy/Trimtab"
+publish = false
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+futures-core = "0.3"
+getrandom = "0.4"
+hex = "0.4"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+clone_on_ref_ptr = "deny"
+redundant_clone = "deny"
+needless_collect = "deny"
+large_futures = "deny"
