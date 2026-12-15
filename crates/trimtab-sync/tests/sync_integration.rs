@@ -477,3 +477,287 @@ async fn security_audit_regressions_c1_h1_h3_m3_are_blocked() {
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn lot_m3_bridge_fleet_monitoring_tray_healthz_and_enroll_assistant() {
+    use std::sync::Mutex;
+
+    // Serveur Trimtab mock dont l'état de conformité Bridge évolue (expiring_soon -> revoked)
+    let compliance = Arc::new(Mutex::new(("compliant".to_string(), true, Some(7200i64))));
+    let c_clone = Arc::clone(&compliance);
+    let mock_trimtab = Router::new()
+        .route(
+            "/v1/system/fleet",
+            get(move || {
+                let st = c_clone
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| ("unmanaged".to_string(), false, None));
+                async move {
+                    Json(json!({
+                        "managed": true,
+                        "source": "bridge_enrolled",
+                        "compliance_state": st.0,
+                        "fleet_id": "cloudtodoor-consultants",
+                        "instance_id": "inst_01M3TEST",
+                        "bridge_url": "https://bridge.example.com",
+                        "policy_revision": 4,
+                        "expires_at": "2027-01-01T00:00:00Z",
+                        "lease_remaining_secs": st.2,
+                        "expiring_soon": st.1,
+                        "offline_grace_mode": "read_only",
+                        "revoked": st.0 == "revoked",
+                        "restrictions": {
+                            "deny_mcp_tools": ["exec_*"],
+                            "mandatory_rules_count": 2,
+                            "signed_license_active": true
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/system/licence",
+            get(|| async {
+                Json(json!({
+                    "license_status": "valid",
+                    "license": {
+                        "edition": "commercial",
+                        "verification": "signed",
+                        "licensee": "Acme Consulting",
+                        "expires_at": "2027-12-31"
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/v1/system/update-check",
+            get(|| async {
+                Json(json!({
+                    "enabled": true,
+                    "update_available": false,
+                    "current_version": "1.16.0",
+                    "latest_version": "1.16.0"
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let mock_addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_trimtab).await;
+    });
+
+    let tmp = tempdir().expect("tempdir");
+    let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
+    engine
+        .upsert_remote(RemoteServer {
+            id: "local-tt".to_string(),
+            name: "Poste Consultant".to_string(),
+            url: format!("http://{mock_addr}"),
+            token_env: None,
+        })
+        .expect("upsert remote");
+
+    let web_state = WebState::new(engine, "127.0.0.1:7421".parse().expect("addr"));
+    let csrf = web_state.csrf_token.as_str().to_string();
+    let app = build_router(web_state);
+
+    // 1. Rafraîchissement flotte : bail expirant bientôt -> warning + licence signée détectée
+    let ref_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/fleet/refresh")
+                .header("host", "127.0.0.1:7421")
+                .header("origin", "http://127.0.0.1:7421")
+                .header("content-type", "application/json")
+                .header("x-trimtab-sync-token", &csrf)
+                .body(Body::from("{}"))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(ref_resp.status(), StatusCode::OK);
+    let ref_bytes = ref_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    let ref_json: Value = serde_json::from_slice(&ref_bytes).expect("json");
+    let first = ref_json
+        .get("fleet")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .expect("first fleet item");
+    assert_eq!(first.get("managed").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        first.get("signed_license_active").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        first.get("alert_level").and_then(Value::as_str),
+        Some("warning")
+    );
+
+    // /healthz remonte l'alerte flotte pour le System Tray Windows
+    let hz_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .header("host", "127.0.0.1:7421")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(hz_resp.status(), StatusCode::OK);
+    let hz_bytes = hz_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    let hz_json: Value = serde_json::from_slice(&hz_bytes).expect("json");
+    assert_eq!(
+        hz_json.get("fleet_alerts_count").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        hz_json.get("fleet_alert_level").and_then(Value::as_str),
+        Some("warning")
+    );
+
+    // 2. Passage en état révoqué -> alerte critique remontée sur /healthz
+    if let Ok(mut g) = compliance.lock() {
+        *g = ("revoked".to_string(), false, Some(-60));
+    }
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/fleet/refresh")
+                .header("host", "127.0.0.1:7421")
+                .header("origin", "http://127.0.0.1:7421")
+                .header("content-type", "application/json")
+                .header("x-trimtab-sync-token", &csrf)
+                .body(Body::from("{}"))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    let hz2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .header("host", "127.0.0.1:7421")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    let hz2_bytes = hz2_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    let hz2_json: Value = serde_json::from_slice(&hz2_bytes).expect("json");
+    assert_eq!(
+        hz2_json.get("fleet_alert_level").and_then(Value::as_str),
+        Some("critical")
+    );
+
+    // 3. Assistant d'enrôlement 1-clic : dry_run génère la commande + rejette HTTP distant / binaire arbitraire
+    let dry_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/fleet/enroll")
+                .header("host", "127.0.0.1:7421")
+                .header("origin", "http://127.0.0.1:7421")
+                .header("content-type", "application/json")
+                .header("x-trimtab-sync-token", &csrf)
+                .body(Body::from(
+                    json!({
+                        "bridge_url": "https://bridge.example.com",
+                        "token": "tok_oneshot_abc",
+                        "dry_run": true
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(dry_resp.status(), StatusCode::OK);
+    let dry_bytes = dry_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    let dry_json: Value = serde_json::from_slice(&dry_bytes).expect("json");
+    assert_eq!(
+        dry_json.get("executed").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert!(dry_json
+        .get("enroll_command")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.contains("trimtab enroll --bridge https://bridge.example.com")));
+
+    let bad_http_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/fleet/enroll")
+                .header("host", "127.0.0.1:7421")
+                .header("origin", "http://127.0.0.1:7421")
+                .header("content-type", "application/json")
+                .header("x-trimtab-sync-token", &csrf)
+                .body(Body::from(
+                    json!({
+                        "bridge_url": "http://bridge.example.com",
+                        "token": "tok_oneshot_abc",
+                        "dry_run": true
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(bad_http_resp.status(), StatusCode::BAD_REQUEST);
+
+    let bad_bin_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/fleet/enroll")
+                .header("host", "127.0.0.1:7421")
+                .header("origin", "http://127.0.0.1:7421")
+                .header("content-type", "application/json")
+                .header("x-trimtab-sync-token", &csrf)
+                .body(Body::from(
+                    json!({
+                        "bridge_url": "https://bridge.example.com",
+                        "token": "tok_oneshot_abc",
+                        "trimtab_bin": "powershell.exe",
+                        "dry_run": true
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(bad_bin_resp.status(), StatusCode::BAD_REQUEST);
+}

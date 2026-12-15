@@ -2,6 +2,21 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.16.0] — 2026-12-15
+
+### Ajouté — Trimtab Bridge Lot M3 (`trimtab-sync` & alertes proactives de conformité, RFC-0002)
+- **Supervision Trimtab Bridge & licences signées dans `trimtab-sync` (`crates/trimtab-sync/src/fleet.rs`, `engine.rs`, `web.rs`)** :
+  - Inspection périodique non bloquante (toutes les 60 s + rafraîchissement à la demande) de `/v1/system/fleet`, `/v1/system/licence` et `/v1/system/update-check` sur chaque serveur Trimtab configuré (avec résolution prioritaire `*_FILE` D010, zéro secret persisté).
+  - Nouvelles routes locales protégées par le garde-fou Host/Origin/Fetch-Metadata/CSRF 256 bits : `GET /api/fleet`, `POST /api/fleet/refresh` et `POST /api/fleet/enroll`, plus remontée de `fleet_alerts_count`, `fleet_alert_level` et `fleet_alert_summary` dans `/healthz`.
+- **Assistant graphique d'enrôlement 1-clic & onglet « Bridge & Flotte » (`crates/trimtab-sync/src/ui/`)** :
+  - Vue Apple HIG 0-CDN listant la conformité Bridge (`Conforme`, `Lecture seule`, `Verrouillé`, `Révoqué`, `Mise à jour requise`), la révision de politique, l'expiration imminente du bail (`< 48 h`), la licence commerciale signée Ed25519 (`LicenseVerification::Signed`) et les mises à jour Trimtab disponibles.
+  - Enrôlement 1-clic d'une instance locale exécutant `trimtab enroll` avec passage exclusif du jeton 1-shot par variable d'environnement enfant `TRIMTAB_ENROLL_TOKEN` (jamais sur la ligne de commande, jamais dans `config.yaml`, binaire restreint à `trimtab`/`trimtab.exe`, HTTPS obligatoire hors loopback dev), ou génération/copie de la commande CLI pour un serveur distant ou conteneur Docker.
+- **Alertes System Tray Windows enrichies (`crates/trimtab-sync/src/tray.rs`)** :
+  - Icône ambre (`#F59E0B`) en cas d'avertissement flotte (`grace_read_only`, `version_outdated`, bail `< 48 h`, licence expirée ou MAJ disponible) et rouge (`#EF4444`) en cas d'alerte critique (`revoked`, `locked`), avec info-bulle bornée à 63 caractères.
+- **Serveur `trimtab` (`src/fleet/mod.rs`, `src/ui/experience.js`)** :
+  - `GET /v1/system/fleet` expose désormais `lease_remaining_secs` et `expiring_soon` (`true` sous 48 h avant expiration), relayés par un bandeau proactif dans « Licence & confiance ».
+- **Tests E2E** : couverture complète dans `crates/trimtab-sync/tests/sync_integration.rs` (supervision Bridge mockée `warning` → `critical`, `/healthz`, `POST /api/fleet/enroll` `dry_run` + rejets sécurité) et `tests/lot24_v1_15_0_bridge_policy_enforcer.rs` (`lease_remaining_secs` & `expiring_soon`).
+
 ## [1.15.0] — 2026-12-15
 
 ### Ajouté — Trimtab Bridge (RFC-0002, D024, D025 — Lot M1)

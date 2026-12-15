@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.15.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.15.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.16.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.16.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">

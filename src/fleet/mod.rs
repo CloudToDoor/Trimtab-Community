@@ -147,6 +147,12 @@ pub struct FleetStatusView {
     pub key_id: Option<String>,
     pub issued_at: Option<String>,
     pub expires_at: Option<String>,
+    /// Nombre de secondes restantes avant expiration du bail hors ligne (négatif si expiré).
+    #[serde(default)]
+    pub lease_remaining_secs: Option<i64>,
+    /// Vrai lorsque l'instance est gérée, non révoquée et que son bail expire dans moins de 48 h.
+    #[serde(default)]
+    pub expiring_soon: bool,
     pub offline_grace_mode: Option<OfflineGraceMode>,
     pub revoked: bool,
     pub last_sync_at: Option<String>,
@@ -459,6 +465,8 @@ impl FleetEngine {
                 key_id: None,
                 issued_at: None,
                 expires_at: None,
+                lease_remaining_secs: None,
+                expiring_soon: false,
                 offline_grace_mode: None,
                 revoked: false,
                 last_sync_at: None,
@@ -918,6 +926,18 @@ fn build_status_view(rt: &FleetRuntime, now: Timestamp) -> FleetStatusView {
         })
         .unwrap_or_default();
 
+    const EXPIRING_SOON_WINDOW_SECS: i64 = 48 * 3600;
+    let lease_remaining_secs = active.and_then(|a| {
+        a.bundle
+            .expires_at
+            .parse::<Timestamp>()
+            .ok()
+            .map(|exp| exp.as_second() - now.as_second())
+    });
+    let expiring_soon = managed
+        && compliance_state != ComplianceState::Revoked
+        && lease_remaining_secs.is_some_and(|rem| rem > 0 && rem <= EXPIRING_SOON_WINDOW_SECS);
+
     FleetStatusView {
         managed,
         source: rt.source,
@@ -934,6 +954,8 @@ fn build_status_view(rt: &FleetRuntime, now: Timestamp) -> FleetStatusView {
         key_id: active.map(|a| a.key_id.clone()),
         issued_at: active.map(|a| a.bundle.issued_at.clone()),
         expires_at: active.map(|a| a.bundle.expires_at.clone()),
+        lease_remaining_secs,
+        expiring_soon,
         offline_grace_mode: active.map(|a| a.bundle.offline_grace_mode),
         revoked: compliance_state == ComplianceState::Revoked,
         last_sync_at: enr.and_then(|e| e.last_sync_at.clone()),

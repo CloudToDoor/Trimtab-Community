@@ -421,6 +421,38 @@ async fn expired_lease_switches_to_read_only_or_locked_and_revocation_blocks_all
     assert_eq!(lk_err["error"], "fleet_locked");
     let (st_h, _) = send_req(&app_lk, Method::GET, "/healthz", None).await;
     assert_eq!(st_h, StatusCode::OK);
+
+    // 3. Lot M3 : vérification de `lease_remaining_secs` et `expiring_soon` (< 48 h)
+    let tmp_exp = TempDir::new().expect("tmp_exp");
+    let db_exp = Database::open(&tmp_exp.path().join("trimtab.db")).expect("db_exp");
+    let b_exp = make_bundle(4, "2026-12-20T00:00:00Z", OfflineGraceMode::ReadOnly);
+    let env_exp = SignedEnvelope::sign(DOMAIN_POLICY_BUNDLE, &kid, &kp, &b_exp).expect("sign_exp");
+    let fleet_exp = FleetEngine::from_verified_envelope(
+        db_exp,
+        FleetInitSpec {
+            source: FleetSource::StaticFile,
+            enrollment: None,
+            envelope: env_exp,
+            current_version: "1.16.0".to_string(),
+            key_file: None,
+        },
+        &ring,
+    )
+    .expect("fleet_exp");
+    let far_now: jiff::Timestamp = "2026-12-10T00:00:00Z".parse().expect("far_now");
+    let st_far = fleet_exp.status_at(far_now);
+    assert!(!st_far.expiring_soon);
+    assert_eq!(st_far.lease_remaining_secs, Some(10 * 86_400));
+
+    let soon_now: jiff::Timestamp = "2026-12-19T00:00:00Z".parse().expect("soon_now");
+    let st_soon = fleet_exp.status_at(soon_now);
+    assert!(st_soon.expiring_soon);
+    assert_eq!(st_soon.lease_remaining_secs, Some(86_400));
+
+    let expired_now: jiff::Timestamp = "2026-12-21T00:00:00Z".parse().expect("expired_now");
+    let st_expired = fleet_exp.status_at(expired_now);
+    assert!(!st_expired.expiring_soon);
+    assert_eq!(st_expired.lease_remaining_secs, Some(-86_400));
 }
 
 #[derive(Clone)]
