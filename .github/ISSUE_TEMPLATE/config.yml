@@ -1,10 +1,10 @@
 blank_issues_enabled: false
 contact_links:
   - name: Questions, entraide & idées (Discussions)
-    url: https://github.com/ThibautChoppy/Trimtab/discussions
+    url: https://github.com/CloudToDoor/Trimtab-Community/discussions
     about: Poser une question (Q&A), discuter d'une idée ou partager un pack / retour d'expérience avec la communauté.
   - name: Signaler une vulnérabilité (privé)
-    url: https://github.com/ThibautChoppy/Trimtab/security/advisories/new
+    url: https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new
     about: Ne jamais ouvrir d'issue publique pour une faille de sécurité — utilisez le signalement privé.
   - name: Licence commerciale & accompagnement
     url: https://cloudtodoor.fr

@@ -3,7 +3,7 @@
 - **Statut** : Adoptée (en vigueur à partir de `v1.14.0`)
 - **Auteur** : Équipe Trimtab / CloudToDoor
 - **Date** : 2026-12-15
-- **Portée** : moteur `trimtab`, compagnon `trimtab-sync`, image Docker `ghcr.io/thibautchoppy/trimtab`, chart Helm OCI `oci://ghcr.io/thibautchoppy/charts/trimtab`, manifests `deploy/{compose,ansible,helm}`, documentation publique.
+- **Portée** : moteur `trimtab`, compagnon `trimtab-sync`, image Docker `ghcr.io/cloudtodoor/trimtab-community`, chart Helm OCI `oci://ghcr.io/cloudtodoor/charts/trimtab`, manifests `deploy/{compose,ansible,helm}`, documentation publique.
 
 ---
 
@@ -12,8 +12,8 @@
 Trimtab itère rapidement (plusieurs lots validés par semaine) tout en distribuant **quatre artefacts synchronisés** sous **GitHub Immutable Releases** :
 1. le moteur Rust `trimtab` (`Cargo.toml`) ;
 2. le compagnon poste `trimtab-sync` (`crates/trimtab-sync/Cargo.toml`, binaires Windows `.exe` et Linux + `.sha256`) ;
-3. l'image Docker `ghcr.io/thibautchoppy/trimtab:vX.Y.Z` (avec SBOM et provenance) ;
-4. le chart Helm OCI `oci://ghcr.io/thibautchoppy/charts/trimtab`.
+3. l'image Docker `ghcr.io/cloudtodoor/trimtab-community:vX.Y.Z` (avec SBOM et provenance) ;
+4. le chart Helm OCI `oci://ghcr.io/cloudtodoor/charts/trimtab`.
 
 Jusqu'en `v1.13.2`, le chart Helm conservait une version figée `0.1.0`, écrasant le même tag OCI à chaque release, et les critères d'arbitrage entre patch (`Z`) et mineure (`Y`) restaient informels. Cette RFC fixe un contrat **déterministe, rapide et vérifié mécaniquement par la CI**.
 

@@ -191,7 +191,7 @@ function openUpdateDialog() {
   if (!dlg || !body || !u || !u.latest_version) return;
   const relUrl = githubUrl(u.release_url);
   const composeCmd = "docker compose pull && docker compose up -d";
-  const helmCmd = "helm upgrade trimtab oci://ghcr.io/thibautchoppy/charts/trimtab -n trimtab --reset-then-reuse-values";
+  const helmCmd = "helm upgrade trimtab oci://ghcr.io/cloudtodoor/charts/trimtab -n trimtab --reset-then-reuse-values";
   $("updateDialogTitle").textContent = `Trimtab v${u.latest_version} est disponible`;
   body.innerHTML = `
     <div class="lic-meta">

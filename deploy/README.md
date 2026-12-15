@@ -14,7 +14,7 @@ confiance à l'en-tête de rôle de chaque requête, ce qui ne convient qu'à un
 ## 1. Essai local en une commande
 
 ```bash
-git clone https://github.com/ThibautChoppy/Trimtab.git && cd Trimtab
+git clone https://github.com/CloudToDoor/Trimtab-Community.git && cd Trimtab-Community
 docker compose -f deploy/compose/compose.yaml up -d --wait
 ```
 

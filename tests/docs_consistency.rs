@@ -66,11 +66,21 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
     let tag = format!("v{version}");
 
     let expected_files = [
-        ("deploy/compose/compose.yaml", format!("trimtab:{tag}")),
-        ("deploy/compose/README.md", format!("trimtab:{tag}")),
+        (
+            "deploy/compose/compose.yaml",
+            format!("ghcr.io/cloudtodoor/trimtab-community:{tag}"),
+        ),
+        (
+            "deploy/compose/README.md",
+            format!("ghcr.io/cloudtodoor/trimtab-community:{tag}"),
+        ),
         (
             "deploy/ansible/roles/trimtab/defaults/main.yml",
             format!("trimtab_version: \"{tag}\""),
+        ),
+        (
+            "deploy/ansible/roles/trimtab/defaults/main.yml",
+            "ghcr.io/cloudtodoor/trimtab-community:{{ trimtab_version }}".to_string(),
         ),
         ("deploy/ansible/README.md", format!("`{tag}`")),
         (
@@ -81,7 +91,14 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
             "deploy/helm/trimtab/Chart.yaml",
             format!("appVersion: \"{tag}\""),
         ),
-        ("deploy/helm/trimtab/Chart.yaml", format!("trimtab:{tag}")),
+        (
+            "deploy/helm/trimtab/Chart.yaml",
+            format!("ghcr.io/cloudtodoor/trimtab-community:{tag}"),
+        ),
+        (
+            "deploy/helm/trimtab/values.yaml",
+            "repository: \"cloudtodoor/trimtab-community\"".to_string(),
+        ),
         (
             "deploy/helm/trimtab/README.md",
             format!("Version: {version}"),

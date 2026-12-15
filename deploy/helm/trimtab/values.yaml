@@ -245,7 +245,7 @@ server:
     registry: "ghcr.io"
     # -- Repository to use for the app.
     # @section -- Server
-    repository: "thibautchoppy/trimtab"
+    repository: "cloudtodoor/trimtab-community"
     # -- Image pull policy for the app.
     # @section -- Server
     pullPolicy: "IfNotPresent"

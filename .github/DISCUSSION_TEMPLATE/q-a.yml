@@ -6,8 +6,8 @@ body:
       value: |
         Posez ici vos questions d'installation, de configuration, de packs ou d'usage de **Trimtab**.
         Ne collez **aucun secret, jeton, IP privée ni donnée personnelle**.
-        - Bug reproductible → [Signaler un bug](https://github.com/ThibautChoppy/Trimtab/issues/new?template=bug.yml)
-        - Faille de sécurité → [Signalement privé (Security Advisory)](https://github.com/ThibautChoppy/Trimtab/security/advisories/new)
+        - Bug reproductible → [Signaler un bug](https://github.com/CloudToDoor/Trimtab-Community/issues/new?template=bug.yml)
+        - Faille de sécurité → [Signalement privé (Security Advisory)](https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new)
   - type: dropdown
     id: area
     attributes:

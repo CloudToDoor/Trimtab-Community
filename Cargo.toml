@@ -5,11 +5,11 @@ resolver = "2"
 
 [package]
 name = "trimtab"
-version = "1.16.0"
+version = "1.17.0"
 edition = "2021"
 description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
 license = "PolyForm-Noncommercial-1.0.0"
-repository = "https://github.com/ThibautChoppy/Trimtab"
+repository = "https://github.com/CloudToDoor/Trimtab-Community"
 readme = "README.md"
 keywords = ["mcp", "ai-agents", "protocol", "code-graph", "sqlite"]
 categories = ["development-tools", "command-line-utilities"]

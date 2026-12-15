@@ -4,7 +4,7 @@
 //!   (repli négatif mis en cache 15 min en cas d'erreur réseau ou hors ligne).
 //! - Désactivable explicitement par `TRIMTAB_DISABLE_UPDATE_CHECK=1` (environnements air-gapped).
 //! - Fail-closed : aucune redirection HTTP suivie, corps plafonné à 128 Kio, pré-releases et
-//!   brouillons ignorés, lien `release_url` confiné au dépôt `ThibautChoppy/Trimtab`.
+//!   brouillons ignorés, lien `release_url` confiné au dépôt `CloudToDoor/Trimtab-Community`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 const DEFAULT_RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/ThibautChoppy/Trimtab/releases/latest";
-const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/ThibautChoppy/Trimtab/releases/";
+    "https://api.github.com/repos/CloudToDoor/Trimtab-Community/releases/latest";
+const ALLOWED_RELEASE_URL_PREFIX: &str =
+    "https://github.com/CloudToDoor/Trimtab-Community/releases/";
 const POSITIVE_CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);

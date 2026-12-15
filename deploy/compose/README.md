@@ -3,7 +3,7 @@
 Seul prérequis : Docker (Desktop, ou Engine avec le plugin Compose).
 
 ```bash
-git clone https://github.com/ThibautChoppy/Trimtab.git && cd Trimtab
+git clone https://github.com/CloudToDoor/Trimtab-Community.git && cd Trimtab-Community
 docker compose -f deploy/compose/compose.yaml up -d --wait
 ```
 
@@ -11,7 +11,7 @@ docker compose -f deploy/compose/compose.yaml up -d --wait
 - MCP pour vos agents : `http://127.0.0.1:7420/mcp`
 - Santé : <http://127.0.0.1:7420/healthz> · métriques Prometheus : `/metrics`
 
-L'image publiée `ghcr.io/thibautchoppy/trimtab` est téléchargée ; si elle est introuvable (hors
+L'image publiée `ghcr.io/cloudtodoor/trimtab-community` est téléchargée ; si elle est introuvable (hors
 ligne, version pas encore publiée), Compose la construit depuis le dépôt, ce qui prend quelques
 minutes la première fois.
 
@@ -31,7 +31,7 @@ n'est pas lu) ou dans l'environnement :
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `TRIMTAB_IMAGE` | `ghcr.io/thibautchoppy/trimtab:v1.16.0` | image à lancer (ex. `trimtab:local`) |
+| `TRIMTAB_IMAGE` | `ghcr.io/cloudtodoor/trimtab-community:v1.17.0` | image à lancer (ex. `trimtab:local`) |
 | `TRIMTAB_PORT` | `7420` | port publié sur le poste |
 | `TRIMTAB_BIND_ADDRESS` | `127.0.0.1` | adresse d'écoute sur le poste |
 | `TRIMTAB_LLM_MODE` | `off` | inférence locale (`lmstudio`, `ollama`, `openai`) |

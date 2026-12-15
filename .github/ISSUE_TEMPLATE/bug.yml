@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Merci ! Ne collez **aucun secret, jeton, IP privée ni donnée personnelle**. Pour une faille de sécurité, utilisez le [signalement privé](https://github.com/ThibautChoppy/Trimtab/security/advisories/new).
+        Merci ! Ne collez **aucun secret, jeton, IP privée ni donnée personnelle**. Pour une faille de sécurité, utilisez le [signalement privé](https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new).
   - type: input
     id: version
     attributes:

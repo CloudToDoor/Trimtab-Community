@@ -210,7 +210,14 @@ function renderFleetList(items, remotes) {
     const cardCls = f.alert_level === "critical" ? "alert" : "";
     const badges = [];
     if (!f.reachable) {
-      badges.push('<span class="badge danger">Injoignable</span>');
+      const errTxt = String(f.last_error || "");
+      if (errTxt.includes("HTTP 404")) {
+        badges.push('<span class="badge warn">Version &lt; v1.15.0 (Bridge absent)</span>');
+      } else if (errTxt.includes("HTTP 401")) {
+        badges.push('<span class="badge warn">Auth OIDC / jeton requis</span>');
+      } else {
+        badges.push('<span class="badge danger">Injoignable</span>');
+      }
     } else {
       badges.push(`<span class="badge ${cls}">${esc(label)}</span>`);
       if (f.managed && f.fleet_id) badges.push(`<span class="badge accent">flotte ${esc(f.fleet_id)}</span>`);
@@ -231,8 +238,9 @@ function renderFleetList(items, remotes) {
         </div>
         <div class="card-meta">${badges.join("")}</div>
         ${f.alert_summary ? `<div class="notice warn" style="margin-top:8px">${esc(f.alert_summary)}</div>` : ""}
+        ${!f.reachable && f.last_error ? `<div class="notice warn" style="margin-top:8px">${esc(f.last_error)}</div>` : ""}
         <div class="muted" style="font-size:11.5px;margin-top:6px">
-          Vérifié : ${esc(fmtDate(f.checked_at))}${f.expires_at ? ` • Bail jusqu'au ${esc(fmtDate(f.expires_at))}` : ""}${f.restrictions_count ? ` • ${f.restrictions_count} règle(s)/restriction(s)` : ""}${f.last_error ? ` • ${esc(f.last_error)}` : ""}
+          Vérifié : ${esc(fmtDate(f.checked_at))}${f.expires_at ? ` • Bail jusqu'au ${esc(fmtDate(f.expires_at))}` : ""}${f.restrictions_count ? ` • ${f.restrictions_count} règle(s)/restriction(s)` : ""}${f.reachable && f.last_error ? ` • ${esc(f.last_error)}` : ""}
         </div>
       </article>`;
   }).join("");
@@ -292,7 +300,7 @@ function renderRemotesList(remotes) {
       <div class="between">
         <div>
           <div class="card-title">${esc(r.name)}</div>
-          <div class="mono muted">${esc(r.url)}${r.token_env ? ` • ${esc(r.token_env)}` : ""}</div>
+          <div class="mono muted">${esc(r.url)}${r.oidc_secret_env ? ` • OIDC ${esc(r.oidc_secret_env)}` : ""}${r.token_env ? ` • ${esc(r.token_env)}` : ""}</div>
         </div>
         <div class="row">
           <button type="button" class="btn sm primary" data-discover-remote="${esc(r.id)}">Tester &amp; Découvrir</button>
@@ -608,7 +616,10 @@ $("remoteForm").addEventListener("submit", async e => {
     id: $("rId").value.trim(),
     name: $("rName").value.trim(),
     url: $("rUrl").value.trim(),
-    token_env: $("rTokenEnv").value.trim() || null
+    token_env: $("rTokenEnv").value.trim() || null,
+    oidc_secret_env: $("rOidcSecretEnv")?.value.trim() || null,
+    oidc_issuer: $("rOidcIssuer")?.value.trim() || null,
+    oidc_scopes: $("rOidcScopes")?.value.trim() || null
   };
   try {
     await api("/api/remotes", { method: "POST", body: JSON.stringify(payload) });
