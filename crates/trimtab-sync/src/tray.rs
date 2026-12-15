@@ -62,7 +62,13 @@ function Invoke-SyncApi([string]$path, [string]$body = '{}') {
 
 $iconOk = New-TrimtabIcon '#8B5CF6'
 $iconPaused = New-TrimtabIcon '#94A3B8'
+$iconWarn = New-TrimtabIcon '#F59E0B'
 $iconAlert = New-TrimtabIcon '#EF4444'
+
+function Limit-TrayText([string]$s) {
+  if ($s.Length -le 63) { return $s }
+  return $s.Substring(0, 60) + '...'
+}
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = $iconOk
@@ -113,15 +119,23 @@ $timer.Add_Tick({
     $script:consecutiveFailures = 0
     $script:globalPaused = [bool]$h.global_paused
     $miPause.Text = if ($script:globalPaused) { 'Reprendre la synchronisation' } else { 'Mettre en pause globale' }
-    if ($h.alerts_count -gt 0) {
+    if ($h.alerts_count -gt 0 -or $h.fleet_alert_level -eq 'critical') {
       $notify.Icon = $iconAlert
-      $notify.Text = "Trimtab Sync — $($h.alerts_count) alerte(s)"
+      if ($h.fleet_alert_level -eq 'critical' -and $h.fleet_alert_summary) {
+        $notify.Text = Limit-TrayText ("Trimtab Bridge — " + $h.fleet_alert_summary)
+      } else {
+        $notify.Text = Limit-TrayText ("Trimtab Sync — $($h.alerts_count) alerte(s)")
+      }
+    } elseif ($h.fleet_alerts_count -gt 0) {
+      $notify.Icon = $iconWarn
+      $msg = if ($h.fleet_alert_summary) { "Trimtab Bridge — " + $h.fleet_alert_summary } else { "Trimtab Bridge — $($h.fleet_alerts_count) alerte(s)" }
+      $notify.Text = Limit-TrayText $msg
     } elseif ($script:globalPaused) {
       $notify.Icon = $iconPaused
       $notify.Text = 'Trimtab Sync — En pause globale'
     } else {
       $notify.Icon = $iconOk
-      $notify.Text = "Trimtab Sync — $($h.targets_count) cible(s) active(s)"
+      $notify.Text = Limit-TrayText ("Trimtab Sync — $($h.targets_count) cible(s) active(s)")
     }
   } catch {
     $script:consecutiveFailures += 1

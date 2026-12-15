@@ -1,6 +1,6 @@
 [package]
 name = "trimtab-fleet-proto"
-version = "1.15.0"
+version = "1.16.0"
 edition = "2021"
 description = "Contrat filaire et cryptographique Ed25519 partagé entre Trimtab standalone, Trimtab Bridge (RFC-0002) et trimtab-sync"
 license = "PolyForm-Noncommercial-1.0.0"

@@ -501,11 +501,14 @@ function licenceNoticesHtml(ov) {
     if (r.deny_mcp_tools?.length) parts.push(`${r.deny_mcp_tools.length} outil(s) MCP bloqués`);
     if (r.deny_http_prefixes?.length) parts.push(`${r.deny_http_prefixes.length} endpoint(s) HTTP bloqués`);
     if (r.forbid_local_pack_edits) parts.push("packs locaux verrouillés");
+    const expiringWarn = xp.fleet.expiring_soon
+      ? " <strong>Renouvellement imminent (&lt; 48 h) : reconnectez le poste à Trimtab Bridge.</strong>"
+      : "";
     notices.push(`
-      <div class="notice ${cls === "danger" || cls === "warn" ? "warn" : "gold"}" role="note">
+      <div class="notice ${cls === "danger" || cls === "warn" || xp.fleet.expiring_soon ? "warn" : "gold"}" role="note">
         <div class="notice-text"><strong>Gouvernée par Trimtab Bridge</strong> (flotte <code>${esc(xp.fleet.fleet_id || "-")}</code> • rév. ${esc(xp.fleet.policy_revision ?? 0)} • ${esc(label)}).
           ${parts.length ? `Restrictions actives : ${esc(parts.join(", "))}.` : "Politique signée Ed25519 active."}
-          ${xp.fleet.expires_at ? ` Bail valable jusqu'au ${esc(fmtDate(xp.fleet.expires_at))}.` : ""}</div>
+          ${xp.fleet.expires_at ? ` Bail valable jusqu'au ${esc(fmtDate(xp.fleet.expires_at))}.` : ""}${expiringWarn}</div>
       </div>`);
   }
   if (xp.update?.enabled && xp.update.update_available && xp.update.latest_version) {
