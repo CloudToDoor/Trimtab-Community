@@ -2,6 +2,11 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.13.1] — 2026-12-15
+
+### Corrigé
+- **Workflow Release GitHub (`.github/workflows/release.yml`)** : filtrage `pattern: companion-*` lors du téléchargement d'artefacts (évite le conflit avec l'artefact interne `.dockerbuild` de Buildx) et création atomique de la GitHub Release immuable incluant directement `trimtab-sync-windows-x86_64.exe`, `trimtab-sync-linux-x86_64` et leurs empreintes `.sha256`.
+
 ## [1.13.0] — 2026-12-15
 
 ### Ajouté

@@ -1,6 +1,6 @@
 [package]
 name = "trimtab-sync"
-version = "1.13.0"
+version = "1.13.1"
 edition = "2021"
 description = "Compagnon local léger (System Tray + UI Web) pour synchroniser les Vaults Obsidian (--git-dir) et dépôts Git vers un Trimtab déporté"
 license = "PolyForm-Noncommercial-1.0.0"

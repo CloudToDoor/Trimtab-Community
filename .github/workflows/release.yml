@@ -161,31 +161,42 @@ jobs:
             dist/trimtab-sync-linux-x86_64.sha256
 
   github-release:
-    name: Joindre les binaires trimtab-sync à la GitHub Release
+    name: Publier la GitHub Release avec les binaires trimtab-sync
     runs-on: ubuntu-latest
     needs: [image, chart, companion-windows, companion-linux]
     permissions:
       contents: write
     steps:
-      - name: Récupérer les artefacts
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Récupérer les artefacts trimtab-sync
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: companion-*
           path: dist
           merge-multiple: true
 
-      - name: Publier sur la GitHub Release
+      - name: Créer la GitHub Release immuable avec les binaires
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          if ! gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release create "${TAG}" --repo "${REPO}" --title "Trimtab ${TAG}" --generate-notes
+          VER="${TAG#v}"
+          awk -v ver="${VER}" '
+            $0 ~ "^## \\[" ver "\\]" { printing=1; next }
+            /^## \[/ && printing { exit }
+            printing { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            printf "Release Trimtab %s.\n" "${TAG}" > release-notes.md
           fi
-          gh release upload "${TAG}" --repo "${REPO}" \
+          gh release create "${TAG}" --repo "${REPO}" \
+            --title "Trimtab ${TAG}" \
+            --notes-file release-notes.md \
             dist/trimtab-sync-windows-x86_64.exe \
             dist/trimtab-sync-windows-x86_64.exe.sha256 \
             dist/trimtab-sync-linux-x86_64 \
-            dist/trimtab-sync-linux-x86_64.sha256 \
-            --clobber
+            dist/trimtab-sync-linux-x86_64.sha256
