@@ -94,7 +94,7 @@ grep -Eq "changed=0 +unreachable=0 +failed=0" "${HERE}/.work/second-run.log" \
   || { echo "ERREUR : le deuxième passage a changé quelque chose" >&2; exit 1; }
 
 step "Vérifications sur la cible"
-docker exec "${TARGET}" curl -fsS http://127.0.0.1:7420/healthz | head -c 120; echo
+docker exec "${TARGET}" curl -fsS http://127.0.0.1:7420/healthz | cut -c1-120
 docker exec "${TARGET}" sh -c 'docker port trimtab-trimtab-1' | tee "${HERE}/.work/listen.txt"
 grep -q "127.0.0.1:7420" "${HERE}/.work/listen.txt" && ! grep -q "0.0.0.0:7420" "${HERE}/.work/listen.txt" \
   || { echo "ERREUR : Trimtab ne doit écouter que sur 127.0.0.1" >&2; exit 1; }
@@ -102,7 +102,7 @@ docker exec "${TARGET}" sh -c 'cd /opt/trimtab && docker compose ps --format "{{
 docker exec "${TARGET}" systemctl start trimtab-backup.service
 docker exec "${TARGET}" sh -c 'cd /opt/trimtab && docker compose exec -T trimtab ls /data/backups' | grep -Eq '^[0-9]{8}T[0-9]{6}Z$' \
   || { echo "ERREUR : la sauvegarde n'a rien produit" >&2; exit 1; }
-docker exec "${TARGET}" systemctl list-timers trimtab-backup.timer --no-pager | head -2
+docker exec "${TARGET}" systemctl list-timers trimtab-backup.timer --no-pager | sed -n '1,2p'
 
 step "Une exposition sans OIDC doit être refusée"
 if ansible ansible-playbook -i tests/.work/inventory.yml site.yml -e trimtab_bind_address=0.0.0.0 >"${HERE}/.work/refus.log" 2>&1; then
