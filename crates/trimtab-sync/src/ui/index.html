@@ -174,7 +174,7 @@
           <div class="section-head">
             <div>
               <h2>Démarrage automatique unique avec Windows</h2>
-              <p class="muted">Remplace toutes les tâches planifiées par projet par une seule entrée d'ouverture de session (<code>TrimtabSyncCompanion</code>) lançant l'icône en barre des tâches.</p>
+              <p class="muted">Remplace toutes les tâches planifiées par projet par une clé registre utilisateur (<code>HKCU\...\Run\TrimtabSyncCompanion</code>, sans UAC) lançant l'icône en barre des tâches.</p>
             </div>
             <button type="button" class="btn primary" id="btnToggleAutostart">Chargement…</button>
           </div>
@@ -274,7 +274,19 @@
                 <input id="rUrl" required placeholder="https://trimtab.exemple.tld">
               </label>
               <label class="span-2">
-                <span>Variable d'environnement jeton (optionnel, <code>*_FILE</code> prioritaire)</span>
+                <span>Variable clé JSON OIDC Zitadel (recommandé, <code>*_FILE</code> prioritaire)</span>
+                <input id="rOidcSecretEnv" placeholder="ex. TRIMTAB_SYNC_OIDC_SECRET (renouvellement JWT automatique)">
+              </label>
+              <label>
+                <span>Émetteur OIDC (optionnel)</span>
+                <input id="rOidcIssuer" placeholder="Défaut : auto-découvert via /auth/config">
+              </label>
+              <label>
+                <span>Scopes OIDC (optionnel)</span>
+                <input id="rOidcScopes" placeholder="Défaut : repris depuis /auth/config">
+              </label>
+              <label class="span-2">
+                <span>Variable jeton Bearer statique (repli optionnel, <code>*_FILE</code> prioritaire)</span>
                 <input id="rTokenEnv" placeholder="ex. TRIMTAB_SYNC_TOKEN (jamais un jeton brut)">
               </label>
               <div class="form-actions span-2">

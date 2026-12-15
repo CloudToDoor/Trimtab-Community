@@ -65,6 +65,6 @@ Metrics enabled (ServiceMonitor):
 {{- end }}
 
 Documentation:
-  https://github.com/ThibautChoppy/Trimtab/tree/main/deploy/helm/trimtab
+  https://github.com/CloudToDoor/Trimtab-Community/tree/main/deploy/helm/trimtab
 Chart scaffold by This-Is-Tobi:
   https://github.com/this-is-tobi/helm-charts/tree/main/template

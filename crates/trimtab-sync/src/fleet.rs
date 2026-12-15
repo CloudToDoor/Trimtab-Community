@@ -16,9 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::config::{
-    resolve_secret_env, validate_local_abs_path, validate_remote_url, RemoteServer,
-};
+use crate::config::{validate_local_abs_path, validate_remote_url, RemoteServer};
+use crate::oidc::{OidcTokenCache, ResolvedBearer};
 
 const FLEET_HTTP_TIMEOUT_SECS: u64 = 5;
 const ENROLL_CMD_TIMEOUT_SECS: u64 = 30;
@@ -105,11 +104,11 @@ pub struct LocalEnrollResult {
 /// Interroge en lecture seule `/v1/system/fleet`, `/v1/system/licence` et `/v1/system/update-check`.
 pub async fn inspect_remote_fleet(
     http: &reqwest::Client,
+    oidc_cache: &OidcTokenCache,
     remote: &RemoteServer,
 ) -> RemoteFleetStatus {
     let checked_at = Timestamp::now().to_string();
     let base = remote.url.trim().trim_end_matches('/');
-    let bearer = remote.token_env.as_deref().and_then(resolve_secret_env);
 
     let mut status = RemoteFleetStatus {
         remote_id: remote.id.clone(),
@@ -144,8 +143,24 @@ pub async fn inspect_remote_fleet(
         last_error: None,
     };
 
+    let mut bearer = match oidc_cache.resolve_bearer(http, remote).await {
+        Ok(b) => b,
+        Err(err) => {
+            status.last_error = Some(err);
+            return status;
+        }
+    };
+
     // 1. /v1/system/fleet (obligatoire pour considérer la supervision Bridge joignable)
-    match fetch_json(http, &format!("{base}/v1/system/fleet"), bearer.as_deref()).await {
+    match fetch_json_with_oidc_retry(
+        http,
+        oidc_cache,
+        remote,
+        &format!("{base}/v1/system/fleet"),
+        &mut bearer,
+    )
+    .await
+    {
         Ok(v) => {
             status.reachable = true;
             status.managed = v.get("managed").and_then(Value::as_bool).unwrap_or(false);
@@ -180,17 +195,37 @@ pub async fn inspect_remote_fleet(
                 status.restrictions_count = count_restrictions(r);
             }
         }
+        Err(FetchJsonError::HttpStatus(404, _)) => {
+            status.last_error = Some(
+                "HTTP 404 : endpoint /v1/system/fleet absent — ce serveur Trimtab est probablement en version < v1.15.0 (mettez-le à jour vers v1.15.0+ pour activer Trimtab Bridge)."
+                    .to_string(),
+            );
+            return status;
+        }
+        Err(FetchJsonError::HttpStatus(401, detail)) => {
+            let suffix = detail
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            status.last_error = Some(format!(
+                "HTTP 401 : authentification requise{suffix} — vérifiez le profil OIDC Zitadel (oidc_secret_env / oidc_scopes) ou token_env sur ce serveur."
+            ));
+            return status;
+        }
         Err(err) => {
-            status.last_error = Some(err);
+            status.last_error = Some(err.into_message());
             return status;
         }
     }
 
     // 2. /v1/system/licence (best-effort : édition, vérification signed/declared, expiration)
-    if let Ok(v) = fetch_json(
+    if let Ok(v) = fetch_json_with_oidc_retry(
         http,
+        oidc_cache,
+        remote,
         &format!("{base}/v1/system/licence"),
-        bearer.as_deref(),
+        &mut bearer,
     )
     .await
     {
@@ -207,10 +242,12 @@ pub async fn inspect_remote_fleet(
     }
 
     // 3. /v1/system/update-check (best-effort : nouvelle version Trimtab disponible)
-    if let Ok(v) = fetch_json(
+    if let Ok(v) = fetch_json_with_oidc_retry(
         http,
+        oidc_cache,
+        remote,
         &format!("{base}/v1/system/update-check"),
-        bearer.as_deref(),
+        &mut bearer,
     )
     .await
     {
@@ -350,6 +387,7 @@ pub async fn run_local_trimtab_enroll(
     }
 
     let mut command = Command::new(&bin);
+    crate::windows::apply_no_window(&mut command);
     command
         .arg("enroll")
         .arg("--bridge")
@@ -389,7 +427,9 @@ pub async fn run_local_trimtab_enroll(
         })?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stderr = crate::windows::decode_windows_output(&out.stderr)
+            .trim()
+            .to_string();
         let detail = if stderr.is_empty() {
             format!("code de sortie {:?}", out.status.code())
         } else {
@@ -398,7 +438,7 @@ pub async fn run_local_trimtab_enroll(
         return Err(format!("échec de `trimtab enroll` : {detail}"));
     }
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = crate::windows::decode_windows_output(&out.stdout);
     let parsed: Option<Value> = serde_json::from_str(stdout.trim()).ok();
     let instance_id = parsed
         .as_ref()
@@ -464,11 +504,53 @@ pub fn resolve_trimtab_binary(custom: Option<&str>) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+enum FetchJsonError {
+    HttpStatus(u16, Option<String>),
+    Other(String),
+}
+
+impl FetchJsonError {
+    fn into_message(self) -> String {
+        match self {
+            Self::HttpStatus(code, Some(detail)) if !detail.is_empty() => {
+                format!("HTTP {code} ({detail})")
+            }
+            Self::HttpStatus(code, _) => format!("HTTP {code}"),
+            Self::Other(msg) => msg,
+        }
+    }
+}
+
+async fn fetch_json_with_oidc_retry(
+    http: &reqwest::Client,
+    oidc_cache: &OidcTokenCache,
+    remote: &RemoteServer,
+    url: &str,
+    bearer: &mut Option<ResolvedBearer>,
+) -> Result<Value, FetchJsonError> {
+    let first_token = bearer.as_ref().map(|b| b.token.as_str());
+    match fetch_json(http, url, first_token).await {
+        Ok(v) => Ok(v),
+        Err(FetchJsonError::HttpStatus(401, _))
+            if bearer.as_ref().is_some_and(|b| b.from_oidc_cache) =>
+        {
+            oidc_cache.invalidate(&remote.id);
+            let refreshed = oidc_cache
+                .resolve_bearer(http, remote)
+                .await
+                .map_err(FetchJsonError::Other)?;
+            *bearer = refreshed;
+            fetch_json(http, url, bearer.as_ref().map(|b| b.token.as_str())).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
 async fn fetch_json(
     http: &reqwest::Client,
     url: &str,
     bearer: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, FetchJsonError> {
     let mut req = http
         .get(url)
         .timeout(Duration::from_secs(FLEET_HTTP_TIMEOUT_SECS))
@@ -480,13 +562,24 @@ async fn fetch_json(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("instance injoignable : {e}"))?;
+        .map_err(|e| FetchJsonError::Other(format!("instance injoignable : {e}")))?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status().as_u16()));
+        let code = resp.status().as_u16();
+        let detail = resp
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| {
+                v.get("message")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().chars().take(160).collect::<String>())
+            })
+            .filter(|s| !s.is_empty());
+        return Err(FetchJsonError::HttpStatus(code, detail));
     }
     resp.json::<Value>()
         .await
-        .map_err(|e| format!("JSON invalide : {e}"))
+        .map_err(|e| FetchJsonError::Other(format!("JSON invalide : {e}")))
 }
 
 fn opt_str(v: &Value, key: &str) -> Option<String> {

@@ -48,6 +48,7 @@ pub struct SyncOutcome {
 
 fn build_git_command(target: &SyncTarget) -> Command {
     let mut cmd = Command::new("git");
+    crate::windows::apply_no_window(&mut cmd);
     cmd.kill_on_drop(true);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("GCM_INTERACTIVE", "never");
@@ -78,8 +79,10 @@ async fn run_git_checked(
         .await
         .map_err(|_| format!("timeout git {:?} après {GIT_CMD_TIMEOUT_SECS}s", args))?
         .map_err(|e| format!("impossible de lancer git : {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = sanitize_git_text(&String::from_utf8_lossy(&output.stderr));
+    let stdout = crate::windows::decode_windows_output(&output.stdout)
+        .trim()
+        .to_string();
+    let stderr = sanitize_git_text(&crate::windows::decode_windows_output(&output.stderr));
     Ok((output.status.success(), stdout, stderr))
 }
 

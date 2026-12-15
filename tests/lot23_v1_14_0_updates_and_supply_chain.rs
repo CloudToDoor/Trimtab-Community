@@ -107,7 +107,7 @@ async fn update_check_detects_newer_version_caches_and_sanitizes_url() {
     assert_eq!(body["update_available"], true);
     assert_eq!(
         body["release_url"],
-        "https://github.com/ThibautChoppy/Trimtab/releases/tag/v9.99.1"
+        "https://github.com/CloudToDoor/Trimtab-Community/releases/tag/v9.99.1"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
@@ -125,7 +125,7 @@ async fn update_check_ignores_prereleases_older_versions_and_disabled_mode() {
     // 1. Pré-release ignorée
     let (url_pre, _) = spawn_mock_releases_server(json!({
         "tag_name": "v2.0.0-rc.1",
-        "html_url": "https://github.com/ThibautChoppy/Trimtab/releases/tag/v2.0.0-rc.1",
+        "html_url": "https://github.com/CloudToDoor/Trimtab-Community/releases/tag/v2.0.0-rc.1",
         "draft": false,
         "prerelease": true
     }))
@@ -142,7 +142,7 @@ async fn update_check_ignores_prereleases_older_versions_and_disabled_mode() {
     // 2. Version identique ou plus ancienne -> update_available = false
     let (url_eq, _) = spawn_mock_releases_server(json!({
         "tag_name": "v1.14.0",
-        "html_url": "https://github.com/ThibautChoppy/Trimtab/releases/tag/v1.14.0",
+        "html_url": "https://github.com/CloudToDoor/Trimtab-Community/releases/tag/v1.14.0",
         "draft": false,
         "prerelease": false
     }))

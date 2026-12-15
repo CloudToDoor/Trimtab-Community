@@ -32,7 +32,7 @@ pub use flags::{FlagCategory, FlagDef, FlagPolicy, FlagSource, FlagState, FLAGS}
 pub const ONBOARDING_TERMS_VERSION: &str = "1.8.1";
 
 /// Dépôt public qui reçoit les rapports automatiques.
-pub const REPORT_REPOSITORY: &str = "ThibautChoppy/Trimtab";
+pub const REPORT_REPOSITORY: &str = "CloudToDoor/Trimtab-Community";
 
 const SETTING_ONBOARDING: &str = "onboarding";
 /// Droit de licence universel, et mot-clé qui n'en accorde aucun.

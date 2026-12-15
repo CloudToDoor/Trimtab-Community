@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3019,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab-fleet-proto"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3034,17 +3034,20 @@ dependencies = [
 
 [[package]]
 name = "trimtab-sync"
-version = "1.16.0"
+version = "1.17.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures-core",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",
  "jiff",
+ "jsonwebtoken",
  "notify",
  "reqwest",
+ "rsa",
  "serde",
  "serde-saphyr",
  "serde_json",

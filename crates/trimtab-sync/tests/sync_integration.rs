@@ -110,6 +110,9 @@ async fn vault_sync_commits_pushes_notifies_remote_and_blocks_on_divergence_d013
             name: "Trimtab Prod".to_string(),
             url: format!("http://{mock_addr}"),
             token_env: None,
+            oidc_secret_env: None,
+            oidc_issuer: None,
+            oidc_scopes: None,
         })
         .expect("upsert remote");
 
@@ -556,6 +559,9 @@ async fn lot_m3_bridge_fleet_monitoring_tray_healthz_and_enroll_assistant() {
             name: "Poste Consultant".to_string(),
             url: format!("http://{mock_addr}"),
             token_env: None,
+            oidc_secret_env: None,
+            oidc_issuer: None,
+            oidc_scopes: None,
         })
         .expect("upsert remote");
 
@@ -760,4 +766,225 @@ async fn lot_m3_bridge_fleet_monitoring_tray_healthz_and_enroll_assistant() {
         .await
         .expect("oneshot");
     assert_eq!(bad_bin_resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn fleet_reports_clear_404_upgrade_hint_for_pre_v115_servers() {
+    let mock_old = Router::new().route(
+        "/healthz",
+        get(|| async { Json(json!({ "status": "ok" })) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_old).await;
+    });
+
+    let tmp = tempdir().expect("tempdir");
+    let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
+    engine
+        .upsert_remote(RemoteServer {
+            id: "old".to_string(),
+            name: "Trimtab v1.13".to_string(),
+            url: format!("http://{addr}"),
+            token_env: None,
+            oidc_secret_env: None,
+            oidc_issuer: None,
+            oidc_scopes: None,
+        })
+        .expect("upsert");
+
+    let statuses = engine.refresh_fleet_statuses(Some("old")).await;
+    assert_eq!(statuses.len(), 1);
+    let st = statuses.first().expect("status");
+    assert!(!st.reachable);
+    let err = st.last_error.as_deref().unwrap_or("");
+    assert!(
+        err.contains("HTTP 404") && err.contains("v1.15.0"),
+        "message 404 inattendu : {err}"
+    );
+}
+
+#[tokio::test]
+async fn oidc_zitadel_jwt_profile_authenticates_caches_and_renews_on_401() {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+    use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
+    use rsa::pkcs8::LineEnding;
+    use rsa::PrivateKey;
+
+    struct TestRng;
+    impl rsa::rand_core::TryRng for TestRng {
+        type Error = getrandom::Error;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            let mut b = [0u8; 4];
+            getrandom::fill(&mut b)?;
+            Ok(u32::from_le_bytes(b))
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b)?;
+            Ok(u64::from_le_bytes(b))
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            getrandom::fill(dest)
+        }
+    }
+    impl rsa::rand_core::TryCryptoRng for TestRng {}
+
+    let mut rng = TestRng;
+    let priv_key = PrivateKey::new(&mut rng, 2048).expect("gen rsa 2048");
+    let priv_pem = priv_key
+        .to_pkcs1_pem(LineEnding::LF)
+        .expect("priv pem")
+        .to_string();
+    let pub_der = priv_key.to_public_key().to_pkcs1_der().expect("pub der");
+
+    let token_hits = Arc::new(AtomicUsize::new(0));
+    let active_generation = Arc::new(AtomicUsize::new(1));
+
+    let hits_oidc = Arc::clone(&token_hits);
+    let gen_oidc = Arc::clone(&active_generation);
+    let pub_der_oidc = pub_der.as_bytes().to_vec();
+    let mock_oidc = Router::new().route(
+        "/oauth/v2/token",
+        post(move |body: String| {
+            let hits = Arc::clone(&hits_oidc);
+            let gen_ref = Arc::clone(&gen_oidc);
+            let pub_der = pub_der_oidc.clone();
+            async move {
+                assert!(body
+                    .contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer"));
+                let assertion = body
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("assertion="))
+                    .expect("assertion param");
+                let mut val = Validation::new(Algorithm::RS256);
+                val.validate_aud = false;
+                let dec = decode::<Value>(assertion, &DecodingKey::from_rsa_der(&pub_der), &val)
+                    .expect("valid RS256 jwt-bearer assertion");
+                assert_eq!(dec.header.kid.as_deref(), Some("kid-test-01"));
+                assert_eq!(
+                    dec.claims.get("sub").and_then(Value::as_str),
+                    Some("4029558909")
+                );
+
+                hits.fetch_add(1, Ordering::SeqCst);
+                let g = gen_ref.load(Ordering::SeqCst);
+                Json(json!({
+                    "access_token": format!("zitadel-jwt-gen-{g}"),
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                }))
+            }
+        }),
+    );
+    let oidc_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind oidc");
+    let oidc_addr = oidc_listener.local_addr().expect("oidc addr");
+    let issuer_url = format!("http://{oidc_addr}");
+    tokio::spawn(async move {
+        let _ = axum::serve(oidc_listener, mock_oidc).await;
+    });
+
+    let iss_cfg = issuer_url.clone();
+    let gen_api = Arc::clone(&active_generation);
+    let mock_trimtab = Router::new()
+        .route(
+            "/auth/config",
+            get(move || {
+                let iss = iss_cfg.clone();
+                async move {
+                    Json(json!({
+                        "oidc_enabled": true,
+                        "issuer_url": iss,
+                        "token_endpoint": format!("{iss}/oauth/v2/token"),
+                        "scopes": "openid profile email urn:zitadel:iam:org:project:roles"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/system/fleet",
+            get(move |headers: HeaderMap| {
+                let gen_ref = Arc::clone(&gen_api);
+                async move {
+                    let expected =
+                        format!("Bearer zitadel-jwt-gen-{}", gen_ref.load(Ordering::SeqCst));
+                    let provided = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if provided != expected {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "error": "unauthorized" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "managed": false,
+                            "source": "unmanaged",
+                            "compliance_state": "unmanaged",
+                            "revoked": false
+                        })),
+                    )
+                }
+            }),
+        );
+    let tt_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind tt");
+    let tt_addr = tt_listener.local_addr().expect("tt addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(tt_listener, mock_trimtab).await;
+    });
+
+    let tmp = tempdir().expect("tempdir");
+    let profile_path = tmp.path().join("zitadel-test-sa.json");
+    std::fs::write(
+        &profile_path,
+        json!({
+            "type": "serviceaccount",
+            "keyId": "kid-test-01",
+            "key": priv_pem,
+            "userId": "4029558909"
+        })
+        .to_string(),
+    )
+    .expect("write profile json");
+
+    let env_name = "TRIMTAB_SYNC_TEST_ZITADEL_OIDC";
+    let env_file_var = format!("{env_name}_FILE");
+    std::env::set_var(&env_file_var, &profile_path);
+
+    let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
+    engine
+        .upsert_remote(RemoteServer {
+            id: "zitadel-prod".to_string(),
+            name: "Trimtab Zitadel".to_string(),
+            url: format!("http://{tt_addr}"),
+            token_env: None,
+            oidc_secret_env: Some(env_name.to_string()),
+            oidc_issuer: None,
+            oidc_scopes: None,
+        })
+        .expect("upsert");
+
+    // 1. Premier appel : échange OIDC + succès 200
+    let st1 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
+    assert!(st1.first().expect("st1").reachable);
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Deuxième appel : jeton réutilisé depuis le cache (0 nouvel appel /oauth/v2/token)
+    let st2 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
+    assert!(st2.first().expect("st2").reachable);
+    assert_eq!(token_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Rotation côté serveur -> ancien jeton renvoie 401 -> invalidation + renouvellement auto
+    active_generation.store(2, Ordering::SeqCst);
+    let st3 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
+    assert!(st3.first().expect("st3").reachable);
+    assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+
+    std::env::remove_var(&env_file_var);
 }

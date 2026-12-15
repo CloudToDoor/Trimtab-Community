@@ -1,6 +1,6 @@
 # trimtab
 
-![Version: 1.16.0](https://img.shields.io/badge/Version-1.16.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v1.16.0](https://img.shields.io/badge/AppVersion-v1.16.0-informational?style=flat-square)
+![Version: 1.17.0](https://img.shields.io/badge/Version-1.17.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v1.17.0](https://img.shields.io/badge/AppVersion-v1.17.0-informational?style=flat-square)
 
 Trimtab, the deterministic governance engine for AI agents (tasks, human gates, code graph, MCP), with its Qdrant, hardened by default.
 
@@ -32,7 +32,7 @@ header of each request.
 ## Install
 
 ```bash
-helm install trimtab oci://ghcr.io/thibautchoppy/charts/trimtab -n trimtab --create-namespace
+helm install trimtab oci://ghcr.io/cloudtodoor/charts/trimtab -n trimtab --create-namespace
 # or from a clone of the repository
 helm install trimtab ./deploy/helm/trimtab -n trimtab --create-namespace
 
@@ -460,7 +460,7 @@ kubeconform, and the configurations the chart must refuse).
 | server.image.digest | string | `""` | Image digest (`sha256:...`). When set it takes precedence over `tag`, pinning the exact image content so the same release can never resolve to a different build - preferred over a mutable tag for anything you deploy to production. |
 | server.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the app. |
 | server.image.registry | string | `"ghcr.io"` | Registry to use for the app. |
-| server.image.repository | string | `"thibautchoppy/trimtab"` | Repository to use for the app. |
+| server.image.repository | string | `"cloudtodoor/trimtab-community"` | Repository to use for the app. |
 | server.image.tag | string | `""` | Tag to use for the app. Overrides the image tag whose default is the chart appVersion. |
 
 #### Ingress
@@ -605,11 +605,11 @@ kubeconform, and the configurations the chart must refuse).
 
 ## Sources
 
-**Homepage:** <https://github.com/ThibautChoppy/Trimtab>
+**Homepage:** <https://github.com/CloudToDoor/Trimtab-Community>
 
 **Source code:**
 
-* <https://github.com/ThibautChoppy/Trimtab>
+* <https://github.com/CloudToDoor/Trimtab-Community>
 * <https://github.com/this-is-tobi/helm-charts/tree/main/template>
 
 ----------------------------------------------

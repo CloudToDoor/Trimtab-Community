@@ -2,8 +2,8 @@ name: Release
 
 # À chaque tag vX.Y.Z : l'image Trimtab et le chart Helm sont publiés sur le registre GitHub
 # (ghcr.io), pour qu'un déploiement from scratch n'ait rien à compiler.
-#   image : ghcr.io/thibautchoppy/trimtab:vX.Y.Z (SBOM et attestation de provenance jointes)
-#   chart : oci://ghcr.io/thibautchoppy/charts/trimtab
+#   image : ghcr.io/cloudtodoor/trimtab-community:vX.Y.Z (SBOM et attestation de provenance jointes)
+#   chart : oci://ghcr.io/cloudtodoor/charts/trimtab
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
 
       - name: Nom de l'image en minuscules
         id: name
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/trimtab" >> "$GITHUB_OUTPUT"
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       # amd64 seulement : OpenPencil embarqué n'est publié que pour x86_64.
       - name: Construire et publier

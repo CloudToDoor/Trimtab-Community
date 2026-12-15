@@ -6,8 +6,8 @@ repositories:
     source:
       provider: github
       base_url: "https://github.com"
-      clone_url: "https://github.com/ThibautChoppy/Trimtab.git"
-      repo: "ThibautChoppy/Trimtab"
+      clone_url: "https://github.com/CloudToDoor/Trimtab-Community.git"
+      repo: "CloudToDoor/Trimtab-Community"
       webhook_secret_env: "TRIMTAB_WEBHOOK_SECRET_TRIMTAB"
       token_env: "TRIMTAB_GITHUB_TOKEN"
     mirrors: []
