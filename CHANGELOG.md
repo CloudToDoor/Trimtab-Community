@@ -2,6 +2,29 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.14.0] — 2026-12-15
+
+### Ajouté
+- **Notification de mise à jour dans l'interface Web (`src/api/update_check.rs`, `src/ui/`)** :
+  - Nouvel endpoint authentifié `GET /v1/system/update-check` interrogeant l'API publique GitHub Releases avec cache serveur 6 h (repli négatif 15 min hors ligne), désactivable explicitement par `TRIMTAB_DISABLE_UPDATE_CHECK=1` pour les environnements *air-gapped*, filtrage strict des pré-releases/brouillons, redirections désactivées, corps borné à 128 Kio et assainissement strict de `release_url`.
+  - Pastille discrète `#updatePill` dans la barre supérieure et fenêtre `<dialog id="updateDialog">` présentant version installée vs nouvelle version, lien direct GitHub Release, commandes Docker Compose / Helm à copier et masquage par version (toujours consultable dans « Licence & confiance »).
+- **RFCs d'architecture et de gouvernance (`docs/rfc/`)** :
+  - [`RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md) : politique SemVer 2.0.0 adaptée aux itérations rapides, alignement en lockstep de tous les artefacts publiés (`trimtab`, `trimtab-sync`, image Docker, chart Helm `Chart.yaml`), fenêtre de dépréciation et garde-fous automatisés (`tests/docs_consistency.rs`).
+  - [`RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md) : architecture préparatoire du futur plan de contrôle de flotte d'instances Trimtab standalone (enrôlement Zero-Trust, profils de politiques signés, confinement des chemins de travail et filtrage des endpoints/outils).
+- **Hygiène sécurité au démarrage (`src/cli/mod.rs`)** : avertissement explicite (`tracing::warn!`) lorsque `trimtab serve` écoute sur une interface non-loopback sans OIDC activé.
+
+### Chaîne d'approvisionnement, dépendances & CI
+- **Zéro alerte RustSec (fin de `RUSTSEC-2024-0449`)** : remplacement complet de `serde_yaml_ng` (`unsafe-libyaml`) par `serde-saphyr` 3.1.0 (100 % Rust sûr, `#![forbid(unsafe_code)]`) dans tout le workspace (`trimtab` et `trimtab-sync`) et vidage de `ignore = []` dans `.cargo/audit.toml`.
+- **Déduplication cryptographique** : montée de `hmac` (`0.12 → 0.13`) et `sha2` (`0.10 → 0.11`), éliminant les doublons de crates cryptographiques dans `Cargo.lock`.
+- **Images & composants embarqués** :
+  - **OpenPencil `v0.9.3`** embarqué dans le `Dockerfile` (empreintes SHA-256 vérifiées au build, `NOTICE` et `README.md` alignés).
+  - **Qdrant `v1.20.3-unprivileged`** épinglé par digest SHA-256 sur `compose.yaml`, `deploy/compose/compose.yaml`, `deploy/ansible/` et `deploy/helm/trimtab/`.
+  - **Caddy `2.11.9-alpine`** épinglé par digest SHA-256 dans le rôle Ansible.
+  - **Chart Helm `version: 1.14.0`** aligné en lockstep avec `appVersion: "v1.14.0"` et verrouillé dans `tests/docs_consistency.rs` (avec `crates/trimtab-sync/Cargo.toml`).
+- **GitHub Actions (Node 24 & veille hebdomadaire)** : migration des 5 actions CI/Release (`actions/checkout` v7.0.1, `docker/setup-buildx-action` v4.4.1, `docker/build-push-action` v7.4.0, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2) vers leurs empreintes Node 24 natives, et ajout d'un déclencheur hebdomadaire (`cron: "0 4 * * 1"`) sur la CI pour `cargo audit`.
+- **Documentation, packs & templates** : commandes `--workspace` alignées dans `README.md`, `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md` et `packs/trimtab/` ; ajout de la Recette J (`trimtab-sync`, Vault Git natif, notification MAJ) ; gabarits `templates/project-vault/` et règles `R-SEC-01` / `R-TRIMTAB-SEC` / `R-TRIMTAB-VAULT` étendues à tous les profils (`["*"]`).
+- **Tests** : nouveau lot `tests/lot23_v1_14_0_updates_and_supply_chain.rs`.
+
 ## [1.13.2] — 2026-12-15
 
 ### Sécurité & Durcissement (ACL, RBAC & défenses en profondeur)

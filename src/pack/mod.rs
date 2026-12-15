@@ -49,11 +49,8 @@ pub enum PackError {
     DuplicateProjectId(String),
     #[error("erreur de lecture du pack : {0}")]
     Io(#[from] std::io::Error),
-    #[error("erreur YAML dans {path} : {source}")]
-    Yaml {
-        path: PathBuf,
-        source: serde_yaml_ng::Error,
-    },
+    #[error("erreur YAML dans {path} : {message}")]
+    Yaml { path: PathBuf, message: String },
     #[error("manifeste invalide : {0}")]
     InvalidManifest(String),
     #[error("protocole YAML invalide : {0}")]
@@ -577,9 +574,9 @@ impl LoadedPack {
 
         let raw_manifest = std::fs::read_to_string(&manifest_path)?;
         let manifest: PackManifest =
-            serde_yaml_ng::from_str(&raw_manifest).map_err(|source| PackError::Yaml {
+            serde_saphyr::from_str(&raw_manifest).map_err(|source| PackError::Yaml {
                 path: manifest_path.clone(),
-                source,
+                message: source.to_string(),
             })?;
 
         if manifest.version != 1 {
@@ -712,10 +709,10 @@ impl LoadedPack {
                 if matches!(ext, "yaml" | "yml") {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let bytes = std::fs::read(&path)?;
-                    let _: serde_yaml_ng::Value =
-                        serde_yaml_ng::from_slice(&bytes).map_err(|source| PackError::Yaml {
+                    let _: serde::de::IgnoredAny =
+                        serde_saphyr::from_slice(&bytes).map_err(|source| PackError::Yaml {
                             path: path.clone(),
-                            source,
+                            message: source.to_string(),
                         })?;
                     yaml_entries.push((name, bytes));
                 }

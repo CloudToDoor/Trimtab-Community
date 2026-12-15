@@ -7,9 +7,9 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#000000">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23f6e3a8'/%3E%3Cstop offset='.34' stop-color='%23e2bc63'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cg fill='none' stroke='%230b0802' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 6v20'/%3E%3Cpath d='M16 11l7 5-7 5'/%3E%3Cpath d='M9 14v4'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="/assets/tokens.css?v=1.9.0">
-<link rel="stylesheet" href="/assets/components.css?v=1.9.0">
-<link rel="stylesheet" href="/assets/experience.css?v=1.9.0">
+<link rel="stylesheet" href="/assets/tokens.css?v=1.14.0">
+<link rel="stylesheet" href="/assets/components.css?v=1.14.0">
+<link rel="stylesheet" href="/assets/experience.css?v=1.14.0">
 </head>
 <body>
 
@@ -117,6 +117,11 @@
     </div>
 
     <div class="topbar-right">
+      <!-- Notification de nouvelle version Trimtab (V1.14.0), alimentée par /v1/system/update-check -->
+      <button class="update-pill" id="updatePill" type="button" hidden title="Une nouvelle version de Trimtab est disponible">
+        <span class="update-pill-dot" aria-hidden="true"></span>
+        <span id="updatePillLabel">Mise à jour</span>
+      </button>
       <!-- Avancement global de la réindexation (V1.9.0), mis à jour en direct par le flux SSE -->
       <button class="reindex-pill" id="reindexPill" type="button" hidden title="Réindexation en cours : ouvrir le détail (Graphe &amp; Vecteurs)">
         <span class="reindex-pill-label" id="reindexPillLabel">Réindexation</span>
@@ -1442,9 +1447,23 @@
   </div>
 </dialog>
 
+<!-- NOTIFICATION DE NOUVELLE VERSION TRIMTAB (V1.14.0, Top Layer natif) -->
+<dialog class="report-dialog update-dialog" id="updateDialog" aria-labelledby="updateDialogTitle">
+  <div class="report-shell">
+    <div class="report-head">
+      <div style="min-width:0">
+        <div class="lic-eyebrow">Mise à jour disponible</div>
+        <h2 class="report-dialog-title" id="updateDialogTitle">Nouvelle version de Trimtab</h2>
+      </div>
+      <button type="button" class="icon-only ghost" id="updateDialogClose" aria-label="Fermer la fenêtre de mise à jour">✕</button>
+    </div>
+    <div class="report-body" id="updateDialogBody"></div>
+  </div>
+</dialog>
+
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
-<script type="module" src="/assets/app.js?v=1.9.0"></script>
-<script type="module" src="/assets/experience.js?v=1.9.0"></script>
+<script type="module" src="/assets/app.js?v=1.14.0"></script>
+<script type="module" src="/assets/experience.js?v=1.14.0"></script>
 </body>
 </html>

@@ -147,9 +147,9 @@ impl ExecSpec {
 
     pub fn parse_str(raw_text: &str, path: &Path) -> Result<Self, PackError> {
         let raw: RawExecConfig =
-            serde_yaml_ng::from_str(raw_text).map_err(|source| PackError::Yaml {
+            serde_saphyr::from_str(raw_text).map_err(|source| PackError::Yaml {
                 path: path.to_path_buf(),
-                source,
+                message: source.to_string(),
             })?;
         Self::from_raw(raw)
     }

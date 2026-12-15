@@ -1,7 +1,7 @@
 //! Trait `ForgeAdapter` et adaptateurs prioritaires V1 (Forgejo, GitHub, Generic Git — D008, D014).
 
 use axum::http::HeaderMap;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;

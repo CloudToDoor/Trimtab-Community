@@ -603,7 +603,7 @@ impl RadarEngine {
             token_env: None,
         };
 
-        let yaml_snippet = serde_yaml_ng::to_string(&resource).unwrap_or_default();
+        let yaml_snippet = serde_saphyr::to_string(&resource).unwrap_or_default();
         let persisted_to_pack = if pack.source == PackSource::DataWritable {
             upsert_resource_in_writable_pack(&pack, resource.clone())?;
             true

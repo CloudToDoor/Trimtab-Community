@@ -944,7 +944,7 @@ fn ui_ships_reindex_progress_and_admin_panels() {
         "id=\"raIgnore\"",
         "id=\"raBtnTestEmbed\"",
         "id=\"raProfiles\"",
-        "?v=1.9.0",
+        concat!("?v=", env!("CARGO_PKG_VERSION")),
     ] {
         assert!(html.contains(marker), "index.html : {marker}");
     }

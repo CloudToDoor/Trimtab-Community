@@ -246,9 +246,9 @@ impl DesignSpec {
 
     pub fn parse_str(pack_dir: &Path, raw_text: &str, path: &Path) -> Result<Self, PackError> {
         let raw: RawDesignConfig =
-            serde_yaml_ng::from_str(raw_text).map_err(|source| PackError::Yaml {
+            serde_saphyr::from_str(raw_text).map_err(|source| PackError::Yaml {
                 path: path.to_path_buf(),
-                source,
+                message: source.to_string(),
             })?;
         Self::from_raw(pack_dir, raw, true)
     }

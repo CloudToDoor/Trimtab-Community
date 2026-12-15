@@ -31,7 +31,7 @@ n'est pas lu) ou dans l'environnement :
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `TRIMTAB_IMAGE` | `ghcr.io/thibautchoppy/trimtab:v1.13.2` | image à lancer (ex. `trimtab:local`) |
+| `TRIMTAB_IMAGE` | `ghcr.io/thibautchoppy/trimtab:v1.14.0` | image à lancer (ex. `trimtab:local`) |
 | `TRIMTAB_PORT` | `7420` | port publié sur le poste |
 | `TRIMTAB_BIND_ADDRESS` | `127.0.0.1` | adresse d'écoute sur le poste |
 | `TRIMTAB_LLM_MODE` | `off` | inférence locale (`lmstudio`, `ollama`, `openai`) |

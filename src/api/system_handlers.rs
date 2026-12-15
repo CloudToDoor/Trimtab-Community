@@ -175,3 +175,14 @@ pub async fn confirm_report_published(
         .map_err(report_error)?;
     Ok(Json(json!(report)))
 }
+
+/// `GET /v1/system/update-check` : vérifie (avec cache 6 h, désactivable par
+/// `TRIMTAB_DISABLE_UPDATE_CHECK=1`) si une version plus récente de Trimtab est publiée.
+pub async fn update_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let status = state.update_checker.check().await;
+    Ok(Json(json!(status)))
+}

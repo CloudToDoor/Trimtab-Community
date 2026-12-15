@@ -16,7 +16,7 @@ rules:
       stages: [execution, verification]
       domains: ["*"]
       profiles: [leger, standard, critique]
-    instruction: "Respecter unsafe_code = forbid, warnings = deny, interdire unwrap()/expect()/panic!()/todo!()/unimplemented!()/dbg!() et les indexations paniquantes hors #[cfg(test)]. Vérifier avant commit via trimtab-dev : cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test (D009)."
+    instruction: "Respecter unsafe_code = forbid, warnings = deny, interdire unwrap()/expect()/panic!()/todo!()/unimplemented!()/dbg!() et les indexations paniquantes hors #[cfg(test)]. Vérifier avant commit via trimtab-dev : cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked (D009)."
 
   - id: R-TRIMTAB-SEC
     title: "Sécurité OIDC, secrets *_FILE et zéro secret suivi (D010)"
@@ -24,7 +24,7 @@ rules:
     scope:
       stages: [plan, execution, verification]
       domains: ["*"]
-      profiles: [leger, standard, critique]
+      profiles: ["*"]
     instruction: "Ne jamais écrire de secret dans Git, les logs ni le vault ; résoudre chaque secret via <VAR>_FILE en priorité puis <VAR>. Un agent ne peut jamais résoudre lui-même une user_wait bloquante ni modifier la configuration/les modèles."
 
   - id: R-TRIMTAB-GIT
@@ -42,7 +42,7 @@ rules:
     scope:
       stages: [verification]
       domains: ["*"]
-      profiles: [leger, standard, critique]
+      profiles: ["*"]
     instruction: "Mettre à jour immédiatement les notes concernées du vault Trimtab Obsidian (04-Decisions/Registre.md, 06-Journal/Journal.md, 02-Produit-PLD/00-PLD.md, 03-Architecture/00-Architecture.md, 05-Operations/00-Operations.md) après chaque livraison ou décision validée."
 
   - id: R-TRIMTAB-DOCS-REPO

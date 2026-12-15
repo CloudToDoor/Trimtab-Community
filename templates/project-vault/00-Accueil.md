@@ -24,5 +24,5 @@ project_id: "{{PROJECT_ID}}"
 
 1. Ouvrez ce dossier dans **Obsidian** (*Ouvrir un dossier comme coffre*).
 2. Démarrez Trimtab avec Docker (`docker compose up -d`) et ouvrez l'interface Web sur `http://127.0.0.1:7420/`.
-3. Depuis l'onglet **Administration → Projets & Step 0**, ajustez vos règles, dépôts, vaults, ressources ou modèles d'inférence **sans éditer de YAML à la main**.
+3. Depuis l'onglet **Projets & Setup**, ajustez vos règles, dépôts, vaults (locaux ou Git natifs), ressources ou modèles d'inférence **sans éditer de YAML à la main**.
 4. Copiez le fichier `AGENTS.md` / `CLAUDE.md` et le snippet MCP en 1 clic dans votre IDE ou agent IA.

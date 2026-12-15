@@ -391,7 +391,7 @@ pub fn parse_and_validate_yaml_import(
         }
 
         let parse_res: Result<(), String> = match file_name {
-            "pack.yaml" => serde_yaml_ng::from_str::<PackManifest>(content)
+            "pack.yaml" => serde_saphyr::from_str::<PackManifest>(content)
                 .map_err(|e| format!("pack.yaml invalide : {e}"))
                 .and_then(|manifest| {
                     if manifest.version != 1 {
@@ -656,7 +656,7 @@ pub fn validate_and_render_draft(
         "vaults": draft.vaults,
         "files": pack_files_obj
     });
-    match serde_yaml_ng::to_string(&pack_yaml_obj) {
+    match serde_saphyr::to_string(&pack_yaml_obj) {
         Ok(s) => {
             files.insert("pack.yaml".to_string(), s);
         }
@@ -674,7 +674,7 @@ pub fn validate_and_render_draft(
             },
             "gates": custom.gates
         });
-        match serde_yaml_ng::to_string(&raw) {
+        match serde_saphyr::to_string(&raw) {
             Ok(s) => s,
             Err(e) => {
                 errors.push(format!("erreur sérialisation protocols.yaml : {e}"));
@@ -703,7 +703,7 @@ pub fn validate_and_render_draft(
                 "version": 1,
                 "rules": rules_list
             });
-            match serde_yaml_ng::to_string(&raw) {
+            match serde_saphyr::to_string(&raw) {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(format!("erreur sérialisation rules.yaml : {e}"));
@@ -726,7 +726,7 @@ pub fn validate_and_render_draft(
         "version": 1,
         "repositories": draft.repos
     });
-    match serde_yaml_ng::to_string(&repos_raw) {
+    match serde_saphyr::to_string(&repos_raw) {
         Ok(s) => {
             if let Err(e) = ReposSpec::parse_str(&s, Path::new("repos.yaml")) {
                 errors.push(e.to_string());
@@ -770,7 +770,7 @@ pub fn validate_and_render_draft(
             "advisor": draft.inference.advisor,
         }
     });
-    match serde_yaml_ng::to_string(&inf_raw) {
+    match serde_saphyr::to_string(&inf_raw) {
         Ok(s) => {
             if let Err(e) = InferenceSpec::parse_str(&s, Path::new("inference.yaml")) {
                 errors.push(e.to_string());
@@ -892,9 +892,9 @@ pub fn upsert_resource_in_writable_pack(
         let mut manifest = pack.manifest.clone();
         manifest.files.resources = Some(rel.to_string());
         let manifest_yaml =
-            serde_yaml_ng::to_string(&manifest).map_err(|source| PackError::Yaml {
+            serde_saphyr::to_string(&manifest).map_err(|source| PackError::Yaml {
                 path: pack.source_dir.join("pack.yaml"),
-                source,
+                message: source.to_string(),
             })?;
         let pack_path = pack.source_dir.join("pack.yaml");
         let tmp_pack = pack.source_dir.join(".pack.yaml.tmp");

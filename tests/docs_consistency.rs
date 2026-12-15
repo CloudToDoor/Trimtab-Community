@@ -75,12 +75,24 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
         ("deploy/ansible/README.md", format!("`{tag}`")),
         (
             "deploy/helm/trimtab/Chart.yaml",
+            format!("version: {version}"),
+        ),
+        (
+            "deploy/helm/trimtab/Chart.yaml",
             format!("appVersion: \"{tag}\""),
         ),
         ("deploy/helm/trimtab/Chart.yaml", format!("trimtab:{tag}")),
         (
             "deploy/helm/trimtab/README.md",
+            format!("Version: {version}"),
+        ),
+        (
+            "deploy/helm/trimtab/README.md",
             format!("AppVersion: {tag}"),
+        ),
+        (
+            "crates/trimtab-sync/Cargo.toml",
+            format!("version = \"{version}\""),
         ),
     ];
 

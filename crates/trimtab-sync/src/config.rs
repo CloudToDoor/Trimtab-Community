@@ -26,7 +26,7 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     #[error("erreur YAML : {0}")]
-    Yaml(#[from] serde_yaml_ng::Error),
+    Yaml(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,7 +244,8 @@ pub fn load_or_create_config(path: &Path) -> Result<SyncConfig, ConfigError> {
         path: path.display().to_string(),
         source,
     })?;
-    let cfg: SyncConfig = serde_yaml_ng::from_str(&raw)?;
+    let cfg: SyncConfig =
+        serde_saphyr::from_str(&raw).map_err(|e| ConfigError::Yaml(e.to_string()))?;
     cfg.validate()?;
     Ok(cfg)
 }
@@ -259,7 +260,7 @@ pub fn save_config_atomic(path: &Path, cfg: &SyncConfig) -> Result<(), ConfigErr
             })?;
         }
     }
-    let yaml = serde_yaml_ng::to_string(cfg)?;
+    let yaml = serde_saphyr::to_string(cfg).map_err(|e| ConfigError::Yaml(e.to_string()))?;
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
