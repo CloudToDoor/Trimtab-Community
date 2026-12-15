@@ -5,8 +5,8 @@
 ## Vérifications obligatoires
 
 - [ ] `cargo fmt --all --check` vert dans `trimtab-dev`
-- [ ] `cargo clippy --all-targets -- -D warnings` vert (0 avertissement)
-- [ ] `cargo test` vert sans régression
+- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` vert (0 avertissement)
+- [ ] `cargo test --workspace --locked` vert sans régression
 - [ ] Aucun secret, jeton ou donnée personnelle dans le diff
 
 ## Accord de contribution (CLA)

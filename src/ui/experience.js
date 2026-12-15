@@ -65,8 +65,9 @@ const SEVERITY_LABEL = { low: "Faible", medium: "Moyenne", high: "Élevée", cri
 const VIEW_MODULE = { exec: "module.exec", repos: "module.forge", radar: "module.radar" };
 
 const ONB_STEP_NAMES = ["Bienvenue", "Votre édition", "Rapport automatique", "Prêt"];
+const UPDATE_DISMISS_KEY = "trimtab.update.dismissed";
 
-const xp = { overview: null, reports: [], publicationMode: "agent", onbStep: 0, onbReplay: false, reportId: null };
+const xp = { overview: null, reports: [], publicationMode: "agent", onbStep: 0, onbReplay: false, reportId: null, update: null };
 
 function app() {
   return window.trimtab;
@@ -122,6 +123,100 @@ function downloadText(filename, text) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+function isUpdateDismissed(version) {
+  try {
+    return Boolean(version) && localStorage.getItem(UPDATE_DISMISS_KEY) === version;
+  } catch {
+    return false;
+  }
+}
+
+function dismissUpdateVersion(version) {
+  try {
+    if (version) localStorage.setItem(UPDATE_DISMISS_KEY, version);
+  } catch {
+    // Stockage local indisponible (navigation privée stricte).
+  }
+}
+
+async function loadUpdateCheck() {
+  try {
+    xp.update = await app().api("/v1/system/update-check");
+    renderUpdatePill();
+  } catch {
+    xp.update = null;
+  }
+  return xp.update;
+}
+
+function renderUpdatePill() {
+  const pill = $("updatePill");
+  const label = $("updatePillLabel");
+  const u = xp.update;
+  if (!pill || !label) return;
+  if (!u?.enabled || !u.update_available || !u.latest_version || isUpdateDismissed(u.latest_version)) {
+    pill.hidden = true;
+    return;
+  }
+  label.textContent = `v${u.latest_version} disponible`;
+  pill.title = `Trimtab v${u.latest_version} est disponible (installée : v${u.current_version})`;
+  pill.hidden = false;
+}
+
+function openUpdateDialog() {
+  const dlg = $("updateDialog");
+  const body = $("updateDialogBody");
+  const u = xp.update;
+  if (!dlg || !body || !u || !u.latest_version) return;
+  const relUrl = githubUrl(u.release_url);
+  const composeCmd = "docker compose pull && docker compose up -d";
+  const helmCmd = "helm upgrade trimtab oci://ghcr.io/thibautchoppy/charts/trimtab -n trimtab --reset-then-reuse-values";
+  $("updateDialogTitle").textContent = `Trimtab v${u.latest_version} est disponible`;
+  body.innerHTML = `
+    <div class="lic-meta">
+      <span class="badge">Installée : v${esc(u.current_version)}</span>
+      <span class="badge gold">Nouvelle : v${esc(u.latest_version)}</span>
+      ${u.published_at ? `<span class="badge">Publiée le ${esc(fmtDate(u.published_at))}</span>` : ""}
+    </div>
+    <p class="xp-note">Une nouvelle version stable de Trimtab est publiée sur GitHub. Consultez les notes de version avant de mettre à jour votre instance (et le compagnon <code>trimtab-sync</code> si utilisé).</p>
+    <section class="report-section">
+      <h3>Mise à jour Docker Compose</h3>
+      <div class="update-cmd-row">
+        <code>${esc(composeCmd)}</code>
+        <button type="button" class="xs" data-copy-update="compose">Copier</button>
+      </div>
+    </section>
+    <section class="report-section">
+      <h3>Mise à jour Helm (Kubernetes)</h3>
+      <div class="update-cmd-row">
+        <code>${esc(helmCmd)}</code>
+        <button type="button" class="xs" data-copy-update="helm">Copier</button>
+      </div>
+    </section>
+    <div class="update-actions">
+      <button type="button" class="sm ghost" id="btnDismissUpdate">Masquer pour v${esc(u.latest_version)}</button>
+      ${relUrl ? `<a class="btn-link" href="${esc(relUrl)}" target="_blank" rel="noopener noreferrer">Voir la release sur GitHub</a>` : ""}
+    </div>`;
+  body.querySelector('[data-copy-update="compose"]')?.addEventListener("click", () => copyText(composeCmd, "Commande Docker Compose"));
+  body.querySelector('[data-copy-update="helm"]')?.addEventListener("click", () => copyText(helmCmd, "Commande Helm"));
+  $("btnDismissUpdate")?.addEventListener("click", () => {
+    dismissUpdateVersion(u.latest_version);
+    renderUpdatePill();
+    dlg.close();
+    app().toast(`Notification masquée pour v${u.latest_version} (toujours visible dans Licence & confiance)`, "ok");
+  });
+  if (!dlg.open) dlg.showModal();
+  $("updateDialogClose")?.focus();
+}
+
+function wireUpdateDialog() {
+  const dlg = $("updateDialog");
+  $("updatePill")?.addEventListener("click", openUpdateDialog);
+  if (!dlg) return;
+  $("updateDialogClose")?.addEventListener("click", () => dlg.close());
+  dlg.addEventListener("click", ev => { if (ev.target === dlg) dlg.close(); });
 }
 
 /* ------------------------------------------------------------ Puce d'édition */
@@ -378,6 +473,13 @@ function reportRowHtml(r) {
 
 function licenceNoticesHtml(ov) {
   const notices = [];
+  if (xp.update?.enabled && xp.update.update_available && xp.update.latest_version) {
+    notices.push(`
+      <div class="notice gold" role="note">
+        <div class="notice-text"><strong>Trimtab v${esc(xp.update.latest_version)} est disponible</strong> (version installée : v${esc(xp.update.current_version)}). Consultez les notes de version et la procédure de mise à jour.</div>
+        <button type="button" class="sm gold" data-xp-update>Voir la mise à jour</button>
+      </div>`);
+  }
   if (!ov.onboarding.completed) {
     notices.push(`
       <div class="notice gold" role="note">
@@ -411,6 +513,7 @@ async function renderLicenceView(focusFlag) {
   try {
     ov = await loadOverview();
     await loadReports();
+    if (!xp.update) await loadUpdateCheck();
   } catch (e) {
     root.innerHTML = `<div class="panel"><div class="xp-note">${esc(e.message)}</div></div>`;
     return;
@@ -481,6 +584,7 @@ async function renderLicenceView(focusFlag) {
 
   $("btnLicReplay")?.addEventListener("click", openOnboarding);
   root.querySelector("[data-xp-onboarding]")?.addEventListener("click", openOnboarding);
+  root.querySelector("[data-xp-update]")?.addEventListener("click", openUpdateDialog);
   root.querySelectorAll("[data-report]").forEach(row => {
     row.addEventListener("click", () => openReport(row.dataset.report));
   });
@@ -697,6 +801,7 @@ async function onReady() {
     const ov = await loadOverview();
     await loadReports().catch(() => {});
     renderTrustBanner();
+    loadUpdateCheck();
     if (!ov.onboarding.completed) openOnboarding();
   } catch (e) {
     // Instance antérieure à 1.8.1 ou réseau indisponible : l'UI reste utilisable.
@@ -707,6 +812,7 @@ async function onReady() {
 function boot() {
   wireOnboarding();
   wireReportDialog();
+  wireUpdateDialog();
   $("editionChip")?.addEventListener("click", () => app()?.setView("licence"));
   window.addEventListener("trimtab:ready", onReady);
   window.addEventListener("trimtab:view", ev => {

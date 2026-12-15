@@ -491,6 +491,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/system/update-check",
+        &[(
+            "get",
+            "Vérifie avec cache (6 h, désactivable via TRIMTAB_DISABLE_UPDATE_CHECK=1) si une nouvelle version stable de Trimtab est disponible (V1.14.0)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/preferences",
         &[(
             "put",

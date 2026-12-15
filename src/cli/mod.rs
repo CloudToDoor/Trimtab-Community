@@ -558,6 +558,14 @@ async fn run_serve(
         report_publication = publication_mode,
         "serveur Trimtab démarré"
     );
+    if !bind.ip().is_loopback() && !oidc_enabled {
+        warn!(
+            bind = %bind,
+            "ATTENTION SÉCURITÉ : Trimtab écoute sur une interface non-loopback sans OIDC activé. \
+             Sans OIDC, les rôles (human/agent) sont auto-déclarés par en-tête HTTP : \
+             exposez uniquement derrière un reverse-proxy authentifié ou activez TRIMTAB_OIDC_ISSUER."
+        );
+    }
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

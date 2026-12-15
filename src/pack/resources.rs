@@ -110,18 +110,18 @@ impl ResourcesSpec {
     pub fn load_from_file(path: &Path) -> Result<Self, PackError> {
         let bytes = std::fs::read(path)?;
         let raw: RawResourcesFile =
-            serde_yaml_ng::from_slice(&bytes).map_err(|source| PackError::Yaml {
+            serde_saphyr::from_slice(&bytes).map_err(|source| PackError::Yaml {
                 path: path.to_path_buf(),
-                source,
+                message: source.to_string(),
             })?;
         Self::from_raw(raw)
     }
 
     pub fn parse_str(content: &str, source_path: &Path) -> Result<Self, PackError> {
         let raw: RawResourcesFile =
-            serde_yaml_ng::from_str(content).map_err(|source| PackError::Yaml {
+            serde_saphyr::from_str(content).map_err(|source| PackError::Yaml {
                 path: source_path.to_path_buf(),
-                source,
+                message: source.to_string(),
             })?;
         Self::from_raw(raw)
     }
@@ -188,9 +188,9 @@ impl ResourcesSpec {
             categories: self.categories.clone(),
             resources: self.resources.clone(),
         };
-        serde_yaml_ng::to_string(&raw).map_err(|source| PackError::Yaml {
+        serde_saphyr::to_string(&raw).map_err(|source| PackError::Yaml {
             path: Path::new("resources.yaml").to_path_buf(),
-            source,
+            message: source.to_string(),
         })
     }
 

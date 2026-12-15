@@ -7,6 +7,6 @@ Toute utilisation commerciale, professionnelle ou en entreprise requiert une lic
 commerciale dédiée (voir COMMERCIAL-LICENSE.md).
 
 Composants tiers embarqués dans l'image Docker (désactivables avec --build-arg WITH_OPENPENCIL=false) :
-- OpenPencil v0.9.1 (openpencil-desktop, op) — https://github.com/ZSeven-W/openpencil
+- OpenPencil v0.9.3 (openpencil-desktop, op) — https://github.com/ZSeven-W/openpencil
   Copyright (c) 2026 ZSeven—W, licence MIT (docs/third-party/openpencil-LICENSE.txt,
   copiée dans l'image sous /usr/share/doc/openpencil/, avec les notices de polices font-notices/).

@@ -6,7 +6,7 @@ rules:
     scope:
       stages: [plan, execution, verification]
       domains: ["*"]
-      profiles: [leger, standard, critique]
+      profiles: ["*"]
     instruction: "Référencer les secrets uniquement par nom de variable d'environnement ; ne jamais écrire de jeton, clé ou mot de passe dans un fichier suivi."
 
   - id: R-DESTR-01

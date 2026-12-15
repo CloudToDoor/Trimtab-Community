@@ -13,6 +13,7 @@ pub mod openapi;
 pub mod radar_handlers;
 pub mod reindex_handlers;
 pub mod system_handlers;
+pub mod update_check;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,6 +30,7 @@ use serde_json::Value;
 use crate::advisor::AdvisorEngine;
 use crate::api::auth::extract_actor;
 use crate::api::events::{LiveEvent, SseTicketStore, LIVE_BUS_CAPACITY};
+use crate::api::update_check::UpdateChecker;
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError, ReindexJobManager};
 use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
@@ -69,6 +71,7 @@ pub struct AppState {
     pub reindex: ReindexJobManager,
     pub events: broadcast::Sender<LiveEvent>,
     pub sse_tickets: SseTicketStore,
+    pub update_checker: UpdateChecker,
     pub started_at: Instant,
 }
 
@@ -157,6 +160,7 @@ impl AppState {
             reindex,
             events,
             sse_tickets: SseTicketStore::default(),
+            update_checker: UpdateChecker::from_env(),
             started_at: Instant::now(),
         })
     }
@@ -192,6 +196,12 @@ impl AppState {
             self.engine.clone(),
             transport,
         );
+        self
+    }
+
+    /// Remplace le vérificateur de mise à jour (utile pour les tests avec serveur local).
+    pub fn with_update_checker(mut self, checker: UpdateChecker) -> Self {
+        self.update_checker = checker;
         self
     }
 
@@ -496,6 +506,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/system/preferences",
             get(admin_handlers::get_instance_preferences),
+        )
+        .route(
+            "/v1/system/update-check",
+            get(system_handlers::update_check),
         )
         .route(
             "/v1/admin/preferences",

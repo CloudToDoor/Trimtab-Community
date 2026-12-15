@@ -63,10 +63,10 @@ gates:
     description: "Validation humaine explicite avant changement critique ou irréversible."
   - id: docker_fmt_clippy_zero_warning
     kind: test
-    description: "cargo fmt --check et cargo clippy --all-targets -- -D warnings verts dans trimtab-dev (D009, D015)."
+    description: "cargo fmt --all --check et cargo clippy --workspace --all-targets --locked -- -D warnings verts dans trimtab-dev (D009, D015)."
   - id: docker_tests_verts
     kind: test
-    description: "cargo test vert dans trimtab-dev sans régression (D009, D015)."
+    description: "cargo test --workspace --locked vert dans trimtab-dev sans régression (D009, D015)."
   - id: compose_live_healthy
     kind: manual
     description: "Stack Docker Compose (trimtab + qdrant) reconstruite et Healthy, /healthz et trimtab.cmd vérifiés."

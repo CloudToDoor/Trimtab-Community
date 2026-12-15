@@ -1,6 +1,6 @@
 # trimtab
 
-![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v1.13.2](https://img.shields.io/badge/AppVersion-v1.13.2-informational?style=flat-square)
+![Version: 1.14.0](https://img.shields.io/badge/Version-1.14.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v1.14.0](https://img.shields.io/badge/AppVersion-v1.14.0-informational?style=flat-square)
 
 Trimtab, the deterministic governance engine for AI agents (tasks, human gates, code graph, MCP), with its Qdrant, hardened by default.
 
@@ -229,11 +229,11 @@ kubeconform, and the configurations the chart must refuse).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| qdrant.image.digest | string | `"sha256:d0de18974353178cb0a9bbfe4129e4268122d949a3bd89925fffb9bcfc5b8c1e"` | Image digest (`sha256:...`). When set it takes precedence over `tag`, pinning the exact image content so the same release can never resolve to a different build - preferred over a mutable tag for anything you deploy to production. |
+| qdrant.image.digest | string | `"sha256:0a1e0b01002a7d5d4f5f4d8a6e04ab2df7ae42f796ff1483e2dfc4b8c2aa0dc3"` | Image digest (`sha256:...`). When set it takes precedence over `tag`, pinning the exact image content so the same release can never resolve to a different build - preferred over a mutable tag for anything you deploy to production. |
 | qdrant.image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the app. |
 | qdrant.image.registry | string | `"docker.io"` | Registry to use for the app. |
 | qdrant.image.repository | string | `"qdrant/qdrant"` | Repository to use for the app. |
-| qdrant.image.tag | string | `"v1.13.6-unprivileged"` | Tag to use for the app. Overrides the image tag whose default is the chart appVersion. |
+| qdrant.image.tag | string | `"v1.20.3-unprivileged"` | Tag to use for the app. Overrides the image tag whose default is the chart appVersion. |
 
 #### Ingress
 

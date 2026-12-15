@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.13.2-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.13.2"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.14.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.14.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
@@ -193,7 +193,7 @@ Toutes les captures viennent d'une instance de démonstration locale : tâches f
 </table>
 
 ### Studio Design OpenPencil headless
-*OpenPencil v0.9.1 embarqué dans l'image Docker : mode headless, lecture seule par défaut, aucun port ouvert (voir la recette F dans [Recettes prêtes à copier](#recettes-pretes-a-copier)).*
+*OpenPencil v0.9.3 embarqué dans l'image Docker : mode headless, lecture seule par défaut, aucun port ouvert (voir la recette F dans [Recettes prêtes à copier](#recettes-pretes-a-copier)).*
 
 <table>
   <tr>
@@ -385,9 +385,9 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
   ```
 - **Instances isolées sur la même machine** : aucun `container_name` figé. Donnez un nom de projet Compose et un port à chaque instance :
   ```bash
-  TRIMTAB_PORT=7421 docker compose -p trimtab-test up -d
+  TRIMTAB_PORT=7422 docker compose -p trimtab-test up -d
   ```
-  Sous PowerShell : `$env:TRIMTAB_PORT = "7421"; docker compose -p trimtab-test up -d`.
+  Sous PowerShell : `$env:TRIMTAB_PORT = "7422"; docker compose -p trimtab-test up -d`.
 
 ### C. Graphe AST + Qdrant, Catalogue de Ressources & Tech Radar
 ```bash
@@ -426,18 +426,18 @@ flash_attention: true      # LM Studio v1
 Activez `packs/<projet>/design.yaml` (modèle : `packs/default/design.example.yaml`) pour piloter vos fichiers `.op` / `.fig` via **9 outils MCP `design_*`** (`read_only: true` par défaut, confinement disque anti-traversal, double transport Live HTTP + Headless 0 Mo RAM, `record_evidence` SHA-256 automatique).
 
 #### Mode headless dans l'image Docker (V1.8.0)
-L'image embarque **OpenPencil v0.9.1** (`/usr/local/bin/openpencil-desktop` et `/usr/local/bin/op`) : aucun port ouvert, aucun jeton, aucun processus au repos. Chaque appel lance `openpencil-desktop --mcp <fichier.op>` (stdio) sous l'utilisateur `trimtab` (uid 10001).
+L'image embarque **OpenPencil v0.9.3** (`/usr/local/bin/openpencil-desktop` et `/usr/local/bin/op`) : aucun port ouvert, aucun jeton, aucun processus au repos. Chaque appel lance `openpencil-desktop --mcp <fichier.op>` (stdio) sous l'utilisateur `trimtab` (uid 10001).
 - **Activation** : bloc « headless en conteneur » de `packs/default/design.example.yaml` (`enabled: true`, `workspace_roots: ["/design/<projet>"]`, `mcp_url: "auto"`, `read_only: true`) et volume monté sur `/design`. En `auto`, l'absence de `~/.openpencil/.op-mcp-port` fait basculer directement en headless, sans essai réseau.
-- **Contrôle** : `design_status` renvoie `state: "headless"`, la version détectée et la raison ; `/healthz` (`design.projects[].state`, `version`) et `trimtab doctor` (`projet:headless(ro, openpencil 0.9.1)`) affichent le même mode.
+- **Contrôle** : `design_status` renvoie `state: "headless"`, la version détectée et la raison ; `/healthz` (`design.projects[].state`, `version`) et `trimtab doctor` (`projet:headless(ro, openpencil 0.9.3)`) affichent le même mode.
 - **Rendu sans GPU ni écran** : `design_screenshot` passe par Mesa llvmpipe (EGL *surfaceless*). Paquets ajoutés au runtime : `libfontconfig1`, `fonts-dejavu-core`, `libegl1`, `libgl1-mesa-dri`.
 - **Runtime Debian 13 (trixie)** : les binaires OpenPencil exigent glibc ≥ 2.39.
 - **Image sans studio** : `docker build --build-arg WITH_OPENPENCIL=false .` (ni OpenPencil, ni bibliothèques GL).
 - **Empreintes vérifiées au build** (`sha256sum -c`, le build échoue en cas d'écart) :
 
-  | Archive (release `v0.9.1`) | SHA-256 |
+  | Archive (release `v0.9.3`) | SHA-256 |
   |---|---|
-  | `openpencil-desktop-linux-x86_64.tar.gz` | `e5d04445a9fc3094083978fb8b5ce8c0f80a127b4ed32af590ca394af5d312a1` |
-  | `op-cli-linux-x86_64.tar.gz` | `a7a7b5f8b0a12a1e2a2112fb63b797dc54b0618a0cced88e3fbcff3f60519dff` |
+  | `openpencil-desktop-linux-x86_64.tar.gz` | `1fd0578b0affc019af207d10b20ab0f8ce18bb0e76c57b06ec62d0153839d002` |
+  | `op-cli-linux-x86_64.tar.gz` | `66c6098f38f5fe79f06cdaf5994f82bd3ad3733b88a6b1a8c582b043601dac0b` |
 
 - **Monter de version OpenPencil** :
   1. Télécharger les deux archives de la nouvelle release et calculer leurs empreintes (`sha256sum *.tar.gz`), en les comparant aux sommes publiées par le projet si disponibles.
@@ -471,6 +471,12 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 - **Sobriété MCP** : `list_tasks` renvoie par défaut un résumé léger (`TaskSummary` sans `description`, avec `open_waits_count` ; `detail: "full"` ou `--full` pour la vue complète). `get_task_context` remonte toujours les règles actives (`stages: ["*"]`, `profiles: ["*"]`, `always: true`) et filtre `context_bundle` par profil et domaines (aucun symbole code hors sujet sur les cartes `doc` / `pilotage`).
 - **Cycle de vie complet** : reprise auditée d'une tâche à session morte (`claim_task` avec `takeover: true`, `takeover_reason` et `expected_version`), refus d'attente utilisateur (`reject_wait` / statut `rejected` exposé dans `recent_wait_outcomes`), clôture propre d'un doublon ou d'une annulation (`cancel_task` / état terminal `annulee` avec `close_reason` et `duplicate_of`), et profils déclaratifs extensibles dans `protocols.yaml` (avec `doc` et `pilotage` intégrés).
 - **Packs rechargeables à chaud (`human` uniquement, D010)** : `POST /v1/admin/packs/reload?dry_run=true` avec diff SHA-256, signal `SIGHUP` (Unix), CLI `trimtab reload-packs`, mode **overlay éditable** (`POST .../pack/promote-overlay` / `DELETE .../pack/overlay`) sans modifier `/config/packs:ro`, endpoints granulaires `GET/PUT .../pack/files/{file}`, et **import direct `.yaml` / dossier `pack/`** dans l'UI Projets & Setup (`POST /v1/admin/projects/parse-yaml`) avec validation live et contrôle zéro-secret D010.
+
+### J. Trimtab déporté, Vault Git natif, compagnon `trimtab-sync` & notification de mise à jour (V1.12.0 – V1.14.0)
+- **Vault Git natif (`vaults[].git_url`)** : synchronisez directement un dépôt Git de notes Obsidian sans sidecar (`branch`, `token_env` via `*_FILE`, `subdir`, cache SQLite WAL `< 1 ms` et rafraîchissement `?refresh=true`). Initialisation en une commande via `trimtab init --remote <url> --project <id>`.
+- **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/ThibautChoppy/Trimtab/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
+- **Notification de mise à jour dans l'UI (V1.14.0)** : l'interface consulte `GET /v1/system/update-check` (cache serveur 6 h, zéro requête en environnement *air-gapped* avec `TRIMTAB_DISABLE_UPDATE_CHECK=1`) et affiche une pastille discrète dès qu'une nouvelle version stable est publiée, avec lien direct vers la release et commandes de mise à jour.
+- **RFCs & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)) et architecture du futur plan de contrôle de flotte ([`docs/rfc/RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md)).
 
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>
@@ -521,7 +527,7 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 
 ```powershell
 # Vérification complète sans Rust local (une seule ligne, valable sous PowerShell comme sous bash)
-docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked"
+docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked"
 
 # Arrêt propre
 docker compose down

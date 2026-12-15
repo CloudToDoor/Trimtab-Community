@@ -10,7 +10,7 @@ Aucune installation locale de Rust n'est nécessaire : la compilation, le format
 
 ```bash
 docker compose --profile dev run --rm trimtab-dev bash -c \
-  "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
+  "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked"
 ```
 
 ## Normes techniques obligatoires
@@ -27,8 +27,9 @@ docker compose --profile dev run --rm trimtab-dev bash -c \
    - zéro secret, token ou donnée personnelle dans Git, les tests ou les logs ;
    - support systématique `<VAR>_FILE` pour tout nouveau secret ;
    - les invariants `human` vs `agent` ne doivent jamais être contournables.
-4. **Langue & commits** :
-   - commits atomiques en français (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`), vérifiés au vert avant ouverture de Pull Request.
+4. **Langue, commits & versions** :
+   - commits atomiques en français (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`), vérifiés au vert avant ouverture de Pull Request ;
+   - politique de versionnement sémantique, de dépréciation et de publication en lockstep définie dans [`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md).
 
 ---
 

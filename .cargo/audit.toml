@@ -1,11 +1,6 @@
 # Configuration de `cargo audit` (exécuté par la CI, job « Audit des dépendances »).
 # Toute exception est nommée et justifiée ici ; elle est relue à chaque montée de dépendances.
+# Depuis la V1.14.0 (migration serde_yaml_ng -> serde-saphyr), zéro exception active.
 
 [advisories]
-ignore = [
-    # unsafe-libyaml est archivé (avis « non maintenu », pas une vulnérabilité connue). Il arrive
-    # par serde_yaml_ng 0.10, dernière version publiée, qui ne lit ici que des packs de
-    # configuration écrits par l'opérateur ou par un humain authentifié. À retirer en migrant
-    # vers un analyseur YAML en Rust sûr.
-    "RUSTSEC-2024-0449",
-]
+ignore = []

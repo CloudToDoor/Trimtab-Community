@@ -716,8 +716,8 @@ async fn the_interface_is_hardened_and_ships_the_v1_8_1_experience() {
 
     // Accueil refermable et décrit, détail d'un rapport, vue Licence & confiance.
     for marker in [
-        "/assets/experience.css?v=1.9.0",
-        "/assets/experience.js?v=1.9.0",
+        concat!("/assets/experience.css?v=", env!("CARGO_PKG_VERSION")),
+        concat!("/assets/experience.js?v=", env!("CARGO_PKG_VERSION")),
         "id=\"onboardingDialog\" aria-labelledby=\"onbTitle\" aria-describedby=\"onbLead\"",
         "id=\"onbClose\"",
         "id=\"onbProgress\" aria-live=\"polite\"",
