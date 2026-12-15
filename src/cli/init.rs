@@ -764,12 +764,15 @@ fn init_separated_vault_git(
         .into());
     }
 
+    let git_dir_arg = strip_windows_verbatim(&canon_git);
+    let work_tree_arg = strip_windows_verbatim(&canon_vault);
+
     if !canon_git.join("HEAD").exists() {
         let out = std::process::Command::new("git")
             .arg("--git-dir")
-            .arg(&canon_git)
+            .arg(&git_dir_arg)
             .arg("--work-tree")
-            .arg(&canon_vault)
+            .arg(&work_tree_arg)
             .arg("init")
             .arg("-b")
             .arg(branch)
@@ -788,14 +791,14 @@ fn init_separated_vault_git(
     if let Some(url) = remote_origin_url {
         let has_origin = std::process::Command::new("git")
             .arg("--git-dir")
-            .arg(&canon_git)
+            .arg(&git_dir_arg)
             .arg("remote")
             .arg("get-url")
             .arg("origin")
             .output()
             .is_ok_and(|o| o.status.success());
         let mut cmd = std::process::Command::new("git");
-        cmd.arg("--git-dir").arg(&canon_git).arg("remote");
+        cmd.arg("--git-dir").arg(&git_dir_arg).arg("remote");
         if has_origin {
             cmd.arg("set-url").arg("--").arg("origin").arg(url);
         } else {
@@ -812,6 +815,18 @@ fn init_separated_vault_git(
         }
     }
     Ok(())
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    path.to_path_buf()
 }
 
 fn render_tpl(tpl: &str, project_id: &str, project_name: &str) -> String {

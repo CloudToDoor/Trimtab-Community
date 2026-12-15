@@ -302,13 +302,31 @@ pub async fn discover_server_models(
     base_url: &str,
     api_key: Option<&str>,
 ) -> ServerModelsDiscovery {
+    let trimmed_url = base_url.trim();
+    let lower_url = trimmed_url.to_ascii_lowercase();
+    if !(lower_url.starts_with("http://") || lower_url.starts_with("https://"))
+        || trimmed_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return ServerModelsDiscovery {
+            server_kind: kind.as_str().to_string(),
+            base_url: trimmed_url.to_string(),
+            reachable: false,
+            error: Some("base_url invalide (schéma http:// ou https:// requis)".to_string()),
+            models: Vec::new(),
+            loaded_count: 0,
+        };
+    }
+
     let Ok(http) = Client::builder()
         .timeout(Duration::from_millis(DISCOVERY_TIMEOUT_MS))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     else {
         return ServerModelsDiscovery {
             server_kind: kind.as_str().to_string(),
-            base_url: base_url.to_string(),
+            base_url: trimmed_url.to_string(),
             reachable: false,
             error: Some("impossible d'initialiser le client HTTP".to_string()),
             models: Vec::new(),
@@ -317,9 +335,11 @@ pub async fn discover_server_models(
     };
 
     let res = match kind {
-        LocalServerKind::LmStudio => fetch_lmstudio_models(&http, base_url, api_key).await,
-        LocalServerKind::Ollama => fetch_ollama_models(&http, base_url).await,
-        LocalServerKind::OpenaiCompat => fetch_openai_compat_models(&http, base_url, api_key).await,
+        LocalServerKind::LmStudio => fetch_lmstudio_models(&http, trimmed_url, api_key).await,
+        LocalServerKind::Ollama => fetch_ollama_models(&http, trimmed_url).await,
+        LocalServerKind::OpenaiCompat => {
+            fetch_openai_compat_models(&http, trimmed_url, api_key).await
+        }
     };
 
     match res {

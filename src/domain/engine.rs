@@ -425,7 +425,8 @@ impl ProtocolEngine {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StorageError::from)?;
-            let _ = require_task_tx(&tx, &cmd.project_id, &cmd.task_id)?;
+            let task = require_task_tx(&tx, &cmd.project_id, &cmd.task_id)?;
+            check_owner(&task, actor)?;
             let ev = insert_evidence_tx(&tx, actor, &pack.sha256, &cmd)?;
             tx.commit().map_err(StorageError::from)?;
             Ok(ev)
@@ -454,6 +455,7 @@ impl ProtocolEngine {
             let wait_id = next_scoped_id(&tx, "user_waits", &cmd.project_id, "W")?;
             if let Some(task_id) = &cmd.task_id {
                 let task = require_task_tx(&tx, &cmd.project_id, task_id)?;
+                check_owner(&task, actor)?;
                 if cmd.blocking && task.state.is_active() {
                     tx.execute(
                         "UPDATE tasks
@@ -543,6 +545,12 @@ impl ProtocolEngine {
             if !actor.role.can_resolve_wait(wait.blocking) {
                 return Err(DomainError::ForbiddenRole {
                     action: "resolve_blocking_wait",
+                    role: actor.role,
+                });
+            }
+            if cmd.satisfies_gate_id.is_some() && actor.role != ActorRole::Human {
+                return Err(DomainError::ForbiddenRole {
+                    action: "resolve_wait_satisfies_gate",
                     role: actor.role,
                 });
             }
@@ -795,10 +803,16 @@ impl ProtocolEngine {
                 .protocol
                 .as_ref()
                 .ok_or_else(|| DomainError::ProtocolNotConfigured(cmd.project_id.clone()))?;
-            if protocol.gate(gate_id).is_none() {
+            let Some(gate) = protocol.gate(gate_id) else {
                 return Err(DomainError::GateNotDefined {
                     gate_id: gate_id.clone(),
                     valid_gates: protocol.gate_ids_joined(),
+                });
+            };
+            if gate.kind == GateKind::UserWait && actor.role != ActorRole::Human {
+                return Err(DomainError::ForbiddenRole {
+                    action: "record_user_wait_gate_evidence",
+                    role: actor.role,
                 });
             }
             let ev_cmd = RecordEvidenceCmd {
@@ -1424,7 +1438,7 @@ pub(crate) fn normalize_session_opt(raw: Option<&str>) -> Option<String> {
 }
 
 pub(crate) fn check_owner(task: &Task, actor: &ActorContext) -> Result<(), DomainError> {
-    if actor.role == ActorRole::Human {
+    if matches!(actor.role, ActorRole::Human | ActorRole::System) {
         return Ok(());
     }
     if let Some(current) = &task.owner_session {

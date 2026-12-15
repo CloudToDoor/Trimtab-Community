@@ -55,12 +55,26 @@ pub async fn extract_actor(
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        return Ok(ActorContext {
+        let (session_id, session_locked) = match verified.session_id {
+            Some(sid) => {
+                let scoped = match verified.subject.as_deref() {
+                    Some(sub) => format!("{sub}:{sid}"),
+                    None => sid,
+                };
+                (Some(scoped), true)
+            }
+            None => (None, false),
+        };
+
+        let actor = ActorContext {
             actor: verified.actor,
             role: verified.role,
-            session_id: verified.session_id.or(header_session),
+            session_id,
+            subject: verified.subject,
+            session_locked,
             groups: verified.groups,
-        });
+        };
+        return Ok(actor.with_caller_session(header_session.as_deref()));
     }
 
     let actor = headers
@@ -89,12 +103,14 @@ pub async fn extract_actor(
         actor,
         role,
         session_id,
+        subject: None,
+        session_locked: false,
         groups: Vec::new(),
     })
 }
 
 /// Garde-fou strict D010 : seules les identités de rôle `human` peuvent exécuter
-/// les opérations d'administration / rechargement de configuration / maintenance.
+/// les opérations réservées aux humains (ex. résolution d'attentes).
 pub fn require_human_admin(actor: &ActorContext) -> Result<(), ApiErrorResponse> {
     if actor.role.can_modify_config() {
         Ok(())
@@ -104,6 +120,28 @@ pub fn require_human_admin(actor: &ActorContext) -> Result<(), ApiErrorResponse>
             Json(json!({
                 "error": "forbidden",
                 "message": "action d'administration réservée au rôle 'human' (D010)"
+            })),
+        ))
+    }
+}
+
+/// Garde-fou unifié d'administration d'instance : exige `human` ET l'appartenance au groupe
+/// `TRIMTAB_ADMIN_GROUP` lorsque OIDC est actif (en mode local sans OIDC, tout `human` est admin).
+pub fn require_instance_admin(
+    state: &crate::api::AppState,
+    actor: &ActorContext,
+) -> Result<(), ApiErrorResponse> {
+    if state.licensing.is_admin(actor) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": format!(
+                    "action d'administration réservée au groupe administrateur '{}' (rôle 'human' requis, D010)",
+                    state.licensing.admin_group()
+                )
             })),
         ))
     }

@@ -104,16 +104,21 @@ impl ForgeEngine {
                 repo: event.repo_full_name.clone(),
             })?;
 
-        // Vérification obligatoire du secret webhook lorsqu'il est déclaré (D010 *_FILE).
-        if let Some(secret_env) = repo
+        // Vérification obligatoire (fail-closed) du secret webhook (D010 *_FILE).
+        let secret_env = repo
             .source
             .webhook_secret_env
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            let secret = resolve_secret(secret_env)?.ok_or(ForgeError::InvalidWebhookSignature)?;
-            adapter.verify_webhook(headers, raw_body, &secret)?;
+            .ok_or(ForgeError::InvalidWebhookSignature)?;
+        let secret = resolve_secret(secret_env)?.ok_or(ForgeError::InvalidWebhookSignature)?;
+        adapter.verify_webhook(headers, raw_body, &secret)?;
+
+        let ref_trimmed = event.ref_name.trim();
+        if !ref_trimmed.is_empty() {
+            crate::forge::transport::validate_git_ref_name(ref_trimmed)
+                .map_err(ForgeError::InvalidPayload)?;
         }
 
         let webhook_actor = ActorContext::system(format!("webhook:{}", provider.as_str()));
@@ -143,6 +148,9 @@ impl ForgeEngine {
         ref_name: &str,
         commit_sha: &str,
     ) -> Result<usize, ForgeError> {
+        let clean_ref = crate::forge::transport::validate_git_ref_name(ref_name)
+            .map_err(ForgeError::InvalidPayload)?;
+        let ref_name = clean_ref.as_str();
         let pack = self.require_pack(project_id)?;
         let repo = pack
             .repos

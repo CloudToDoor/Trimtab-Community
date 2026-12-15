@@ -13,6 +13,10 @@ pub struct ActorContext {
     pub actor: String,
     pub role: ActorRole,
     pub session_id: Option<String>,
+    /// Identifiant immuable OIDC (`sub`) lorsque la requête provient d'un JWT vérifié.
+    pub subject: Option<String>,
+    /// Vrai si `session_id` provient d'un claim JWT vérifié (`sid`) et ne peut pas être surchargé.
+    pub session_locked: bool,
     /// Groupes vérifiés (OIDC uniquement ; vide en mode local, V1.8.1).
     pub groups: Vec<String>,
 }
@@ -23,6 +27,8 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::Human,
             session_id: None,
+            subject: None,
+            session_locked: false,
             groups: Vec::new(),
         }
     }
@@ -32,6 +38,8 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::Agent,
             session_id: Some(session_id.into()),
+            subject: None,
+            session_locked: false,
             groups: Vec::new(),
         }
     }
@@ -41,8 +49,39 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::System,
             session_id: None,
+            subject: None,
+            session_locked: false,
             groups: Vec::new(),
         }
+    }
+
+    /// Identifiant stable pour les contrôles d'autorisation (`sub` OIDC immuable si présent,
+    /// sinon `actor`).
+    pub fn principal_id(&self) -> &str {
+        self.subject.as_deref().unwrap_or(&self.actor)
+    }
+
+    /// Applique un `session_id` fourni par l'appelant uniquement si la session n'est pas
+    /// verrouillée par un claim JWT `sid` vérifié (anti-usurpation de session, D010).
+    #[must_use]
+    pub fn with_caller_session(mut self, candidate: Option<&str>) -> Self {
+        if self.session_locked {
+            return self;
+        }
+        if let Some(sid) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            self.session_id = Some(match self.subject.as_deref() {
+                Some(sub) => {
+                    let prefix = format!("{sub}:");
+                    if sid.starts_with(&prefix) {
+                        sid.to_string()
+                    } else {
+                        format!("{prefix}{sid}")
+                    }
+                }
+                None => sid.to_string(),
+            });
+        }
+        self
     }
 }
 

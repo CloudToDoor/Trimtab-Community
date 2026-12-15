@@ -165,15 +165,34 @@ pub fn contains_shell_metacharacters(cmd: &str) -> bool {
 
 fn contains_inline_privilege_escalation(cmd: &str) -> bool {
     const ESCALATORS: &[&str] = &["sudo", "su", "doas", "pkexec"];
-    // Vérifie le premier mot de chaque segment potentiel séparé par métacaractères.
-    for segment in cmd.split([';', '|', '&']) {
-        let first_word = segment
-            .split_whitespace()
-            .find(|tok| !tok.contains('='))
-            .unwrap_or("");
-        let base = first_word.rsplit('/').next().unwrap_or(first_word);
-        if ESCALATORS.contains(&base) {
-            return true;
+    const WRAPPERS: &[&str] = &["env", "command", "exec", "nohup", "time", "nice", "setsid"];
+    // Découpe sur séparateurs shell, parenthèses et backticks pour inspecter chaque sous-commande.
+    for segment in cmd.split([';', '|', '&', '\n', '(', ')', '`']) {
+        let mut iter = segment.split_whitespace().peekable();
+        while let Some(raw_tok) = iter.next() {
+            let unquoted: String = raw_tok
+                .chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+                .collect();
+            let tok = unquoted.trim();
+            if tok.is_empty() || tok.contains('=') {
+                continue;
+            }
+            let base = tok.rsplit('/').next().unwrap_or(tok).to_ascii_lowercase();
+            if WRAPPERS.contains(&base.as_str()) {
+                // Ignore les éventuelles options/arguments immédiats de `env` / `nice` / etc.
+                while iter.peek().is_some_and(|next| {
+                    let n = next.trim_matches(['\'', '"']);
+                    n.starts_with('-') || n.contains('=')
+                }) {
+                    let _ = iter.next();
+                }
+                continue;
+            }
+            if ESCALATORS.contains(&base.as_str()) {
+                return true;
+            }
+            break;
         }
     }
     false
@@ -198,17 +217,26 @@ pub fn matches_readonly_pattern(pattern: &str, command: &str) -> bool {
     }
 }
 
-/// Correspondance pour `denied_patterns` : glob si `*` présent, sinon recherche insensible à la casse
-/// ou préfixe exact pour bloquer efficacement les commandes dangereuses.
-fn matches_denied_pattern(pattern: &str, command: &str) -> bool {
-    let pat = pattern.trim();
+/// Normalise une chaîne de commande en minuscules avec espaces condensés (pour `denied_patterns`).
+fn normalize_for_denylist(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// Correspondance pour `denied_patterns` : insensible à la casse et aux espaces multiples,
+/// supporte les globs `*` ou la recherche de sous-chaîne.
+pub fn matches_denied_pattern(pattern: &str, command: &str) -> bool {
+    let pat = normalize_for_denylist(pattern);
     if pat.is_empty() {
         return false;
     }
+    let cmd = normalize_for_denylist(command);
     if pat.contains('*') {
-        glob_match(pat, command)
+        glob_match(&pat, &cmd)
     } else {
-        command.contains(pat)
+        cmd.contains(&pat)
     }
 }
 

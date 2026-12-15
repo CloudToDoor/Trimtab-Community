@@ -357,6 +357,15 @@ async fn mirror_divergence_blocks_without_force_push_and_opens_blocking_user_wai
     .expect("mir");
     assert_ne!(source_sha, mirror_sha);
 
+    let div_secret = "div-generic-webhook-secret-v1132";
+    let div_secret_env = "TRIMTAB_TEST_DIV_GENERIC_WEBHOOK_SECRET";
+    let div_secret_file = tmp.path().join("div_webhook_secret.txt");
+    std::fs::write(&div_secret_file, div_secret).expect("write div secret");
+    std::env::set_var(
+        format!("{div_secret_env}_FILE"),
+        div_secret_file.to_string_lossy().as_ref(),
+    );
+
     let repos_yaml = format!(
         r#"
 version: 1
@@ -366,6 +375,7 @@ repositories:
       provider: generic_git
       clone_url: "{}"
       repo: "org/div-repo"
+      webhook_secret_env: "{}"
     mirrors:
       - id: distant-mirror
         provider: generic_git
@@ -377,6 +387,7 @@ repositories:
       enabled: true
 "#,
         file_url(&source_bare),
+        div_secret_env,
         file_url(&mirror_bare)
     );
 
@@ -391,11 +402,15 @@ repositories:
     })
     .to_string();
 
+    let div_sig = trimtab::forge::compute_hmac_sha256_hex(div_secret, push_payload.as_bytes())
+        .expect("sign div");
+
     let resp = app
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/v1/projects/forgeproj/webhooks/generic_git")
+                .header("x-trimtab-signature-256", format!("sha256={div_sig}"))
                 .body(Body::from(push_payload))
                 .expect("req"),
         )

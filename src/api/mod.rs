@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::advisor::AdvisorEngine;
 use crate::api::auth::extract_actor;
-use crate::api::events::{LiveEvent, LIVE_BUS_CAPACITY};
+use crate::api::events::{LiveEvent, SseTicketStore, LIVE_BUS_CAPACITY};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError, ReindexJobManager};
 use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
@@ -68,6 +68,7 @@ pub struct AppState {
     pub reporting: ReportingEngine,
     pub reindex: ReindexJobManager,
     pub events: broadcast::Sender<LiveEvent>,
+    pub sse_tickets: SseTicketStore,
     pub started_at: Instant,
 }
 
@@ -155,6 +156,7 @@ impl AppState {
             reporting,
             reindex,
             events,
+            sse_tickets: SseTicketStore::default(),
             started_at: Instant::now(),
         })
     }
@@ -295,6 +297,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/events",
             get(events::project_events),
+        )
+        .route(
+            "/v1/projects/{project_id}/events/ticket",
+            post(events::issue_sse_ticket),
         )
         .route(
             "/v1/projects/{project_id}/tasks",
@@ -608,7 +614,9 @@ async fn security_headers(request: Request, next: Next) -> Response {
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        ),
     );
     response
 }

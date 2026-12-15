@@ -24,7 +24,7 @@ x-hardening: &hardening
 services:
   trimtab:
     <<: *hardening
-    image: "${TRIMTAB_IMAGE:-ghcr.io/thibautchoppy/trimtab:v1.13.1}"
+    image: "${TRIMTAB_IMAGE:-ghcr.io/thibautchoppy/trimtab:v1.13.2}"
     # Sans image publiée (ou hors ligne), Compose la construit depuis le dépôt.
     build:
       context: ../..

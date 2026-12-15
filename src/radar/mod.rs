@@ -844,8 +844,31 @@ impl RadarEngine {
         let target_dir = vault.path.join("05-Radar-Veille");
         let target_file = vault.path.join(rel);
 
-        let write_result = std::fs::create_dir_all(&target_dir)
-            .and_then(|()| std::fs::write(&target_file, &markdown));
+        // Confinement anti-symlink strict sous `vault.path` (CWE-59).
+        let canon_vault = std::fs::canonicalize(&vault.path).map_err(|e| {
+            RadarError::InvalidInput(format!("répertoire vault inaccessible : {e}"))
+        })?;
+        for check_path in [&target_dir, &target_file] {
+            if let Ok(meta) = std::fs::symlink_metadata(check_path) {
+                if meta.file_type().is_symlink() {
+                    return Err(RadarError::InvalidInput(format!(
+                        "lien symbolique interdit pour l'export Markdown : '{}'",
+                        check_path.display()
+                    )));
+                }
+            }
+        }
+
+        let write_result = std::fs::create_dir_all(&target_dir).and_then(|()| {
+            let canon_dir = std::fs::canonicalize(&target_dir)?;
+            if !canon_dir.starts_with(&canon_vault) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "répertoire cible hors du vault",
+                ));
+            }
+            std::fs::write(&target_file, &markdown)
+        });
 
         match write_result {
             Ok(()) => {

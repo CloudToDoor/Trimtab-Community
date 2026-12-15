@@ -63,10 +63,21 @@ pub fn adapter_for(provider: GitProviderKind) -> Result<Box<dyn ForgeAdapter>, F
     }
 }
 
-/// Compare un jeton secret en temps constant via HMAC sur une constante fixe.
+/// Compare deux jetons secrets en temps constant via HMAC-SHA256 à clé éphémère aléatoire (CWE-327).
 pub(crate) fn constant_time_token_eq(expected: &str, provided: &str) -> Result<(), ForgeError> {
-    let expected_sig = compute_hmac_sha256_hex(expected, b"trimtab-webhook-token")?;
-    verify_hmac_sha256(provided, b"trimtab-webhook-token", &expected_sig)
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).map_err(|_| ForgeError::InvalidWebhookSignature)?;
+    let mut mac_expected =
+        HmacSha256::new_from_slice(&key).map_err(|_| ForgeError::InvalidWebhookSignature)?;
+    mac_expected.update(expected.as_bytes());
+    let expected_tag = mac_expected.finalize().into_bytes();
+
+    let mut mac_provided =
+        HmacSha256::new_from_slice(&key).map_err(|_| ForgeError::InvalidWebhookSignature)?;
+    mac_provided.update(provided.as_bytes());
+    mac_provided
+        .verify_slice(&expected_tag)
+        .map_err(|_| ForgeError::InvalidWebhookSignature)
 }
 
 /// Vérifie une signature HMAC-SHA256 hex (avec ou sans préfixe `sha256=`) en temps constant.

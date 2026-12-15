@@ -185,16 +185,51 @@ fn resolve_safe_port_file(pack_dir: &Path, raw: &str) -> Result<PathBuf, PackErr
     }
 }
 
+fn allow_custom_design_binary() -> bool {
+    std::env::var("TRIMTAB_ALLOW_CUSTOM_DESIGN_BINARY")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 fn sanitize_binary_name(
     raw: Option<&str>,
     default: &str,
     field: &str,
 ) -> Result<String, PackError> {
+    const ALLOWED_BINARIES: &[&str] = &[
+        "op",
+        "op.exe",
+        "openpencil",
+        "openpencil.exe",
+        "openpencil-desktop",
+        "openpencil-desktop.exe",
+        "openpencil-cli",
+        "openpencil-cli.exe",
+    ];
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(v) => {
-            if v.contains('\0') || v.contains('\n') || v.contains('\r') {
+            if v.contains('\0')
+                || v.contains('\n')
+                || v.contains('\r')
+                || v.contains("..")
+                || v.chars().any(char::is_whitespace)
+            {
                 return Err(PackError::InvalidDesign(format!(
                     "valeur invalide pour '{field}'"
+                )));
+            }
+            let has_sep = v.contains('/') || v.contains('\\');
+            if has_sep {
+                if !allow_custom_design_binary() {
+                    return Err(PackError::InvalidDesign(format!(
+                        "chemin binaire arbitraire interdit pour '{field}' (utilisez un nom de binaire OpenPencil autorisé ou TRIMTAB_ALLOW_CUSTOM_DESIGN_BINARY=1)"
+                    )));
+                }
+            } else if !ALLOWED_BINARIES.iter().any(|a| a.eq_ignore_ascii_case(v))
+                && !allow_custom_design_binary()
+            {
+                return Err(PackError::InvalidDesign(format!(
+                    "binaire '{v}' non autorisé pour '{field}' (attendu : openpencil-desktop, op ou openpencil)"
                 )));
             }
             Ok(v.to_string())

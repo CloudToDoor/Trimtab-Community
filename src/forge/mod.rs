@@ -16,6 +16,7 @@ pub use replicator::{
 pub use transport::{
     allow_file_git_urls, apply_git_http_auth, git_http_basic_auth_header, git_ls_remote_head_async,
     git_shallow_clone_into_async, sanitize_git_stderr, validate_git_clone_url,
+    validate_git_ref_name,
 };
 
 static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -250,6 +251,7 @@ fn clear_readonly_recursive(dir: &Path) {
                 #[cfg(not(unix))]
                 {
                     let mut updated = perms;
+                    #[allow(clippy::permissions_set_readonly_false)]
                     updated.set_readonly(false);
                     let _ = std::fs::set_permissions(&p, updated);
                 }

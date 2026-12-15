@@ -77,6 +77,14 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 }
 
+function safeHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw ?? "").trim());
+    if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+  } catch {}
+  return "#";
+}
+
 function fmtBytes(b) {
   const n = Number(b || 0);
   if (n < 1024) return `${fmtNum(n)} o`;
@@ -1112,19 +1120,36 @@ async function runCoalescedLiveRefresh() {
   }
 }
 
-function connectLiveEvents() {
+async function connectLiveEvents() {
   if (state.oidcEnabled && !state.oidcToken) { disconnectLiveEvents("Auth requise"); return; }
   if (!state.project) return;
   if (typeof EventSource === "undefined") { setLiveBadge("off", "SSE indispo"); return; }
 
   disconnectLiveEvents("Connexion…");
-  const p = encodeURIComponent(state.project);
+  const targetProject = state.project;
+  const p = encodeURIComponent(targetProject);
   let url = `/v1/projects/${p}/events`;
-  if (state.oidcEnabled && state.oidcToken) url += `?access_token=${encodeURIComponent(state.oidcToken)}`;
 
-  state.sseProject = state.project;
-  const projLabel = projectDisplayName(state.project);
+  state.sseProject = targetProject;
+  const projLabel = projectDisplayName(targetProject);
   setLiveBadge("reconnecting", "Connexion…", `Connexion en direct : ${projLabel}`);
+
+  if (state.oidcEnabled && state.oidcToken) {
+    try {
+      const issued = await api("POST", `/v1/projects/${p}/events/ticket`);
+      if (state.project !== targetProject) return;
+      if (!issued?.ticket) throw new Error("ticket SSE vide");
+      url += `?ticket=${encodeURIComponent(issued.ticket)}`;
+    } catch {
+      if (state.project !== targetProject) return;
+      setLiveBadge("reconnecting", "Reconnexion…", "Échec d'émission du ticket SSE");
+      const delay = Math.min(state.sseReconnectDelay, 15000);
+      state.sseReconnectDelay = Math.min(state.sseReconnectDelay * 2, 15000);
+      state.sseRetryTimer = setTimeout(() => { connectLiveEvents(); }, delay);
+      return;
+    }
+  }
+
   const es = new EventSource(url);
   state.sse = es;
 
@@ -1208,7 +1233,7 @@ async function refreshAll(opts = {}) {
       moduleApi("module.forge", `/v1/projects/${p}/repos/status?limit=40`, { sync_states: [], jobs: [] }),
       api(`/v1/projects/${p}/audit?limit=80`),
       api("/v1/admin/overview"),
-      api(`/v1/admin/projects/${p}/pack`),
+      api(`/v1/admin/projects/${p}/pack`).catch(() => null),
       moduleApi("module.exec", `/v1/projects/${p}/exec?limit=80`, { enabled: false, targets: [], runs: [] })
         .catch(() => ({ enabled: false, targets: [], runs: [] }))
     ]);
@@ -2426,11 +2451,16 @@ function renderAudit() {
 
 async function loadAdminData() {
   const p = encodeURIComponent(state.project);
-  const [ov, pk] = await Promise.all([api("/v1/admin/overview"), api(`/v1/admin/projects/${p}/pack`)]);
+  const [ov, pk] = await Promise.all([
+    api("/v1/admin/overview"),
+    api(`/v1/admin/projects/${p}/pack`).catch(() => null)
+  ]);
   state.overview = ov;
   state.packDetail = pk;
   renderAdmin();
-  await loadBootstrapKit();
+  if (ov?.viewer?.is_admin) {
+    await loadBootstrapKit().catch(() => {});
+  }
 }
 
 async function loadBootstrapKit() {
@@ -2528,7 +2558,7 @@ function renderAdminPackTab(pk, st) {
     const resources = pk.resources?.resources || [];
     box.innerHTML = resources.length ? `<table>
       <thead><tr><th>Nom</th><th>Statut</th><th>Catégorie</th><th>URL</th></tr></thead>
-      <tbody>${resources.map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td><span class="badge ${r.status === "adopte" ? "ok" : "accent"}">${esc(r.status)}</span></td><td>${esc(r.category)}</td><td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a></td></tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune ressource déclarée.</div>';
+      <tbody>${resources.map(r => `<tr><td><strong>${esc(r.name)}</strong></td><td><span class="badge ${r.status === "adopte" ? "ok" : "accent"}">${esc(r.status)}</span></td><td>${esc(r.category)}</td><td><a href="${esc(safeHttpUrl(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a></td></tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune ressource déclarée.</div>';
   } else if (tab === "inference") {
     const inf = pk.inference || {};
     box.innerHTML = `
@@ -2682,7 +2712,7 @@ async function loadRadarAndResources() {
     ? list.map(r => `
       <div class="item-card" style="margin-bottom:8px">
         <div class="between">
-          <a href="${esc(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.name)}</strong></a>
+          <a href="${esc(safeHttpUrl(r.url))}" target="_blank" rel="noopener noreferrer"><strong>${esc(r.name)}</strong></a>
           <div class="row">
             <span class="badge ${r.status === "adopte" ? "ok" : r.status === "evaluation" ? "accent" : "warn"}">${esc(RESOURCE_STATUS_LABEL[r.status] || r.status)}</span>
             <span class="badge">${esc(r.category || "général")}</span>
@@ -2699,7 +2729,7 @@ async function loadRadarAndResources() {
     ? state.radarFindings.map(f => `
       <div class="item-card ${f.status === "new" ? "blocking" : ""}" style="margin-bottom:8px">
         <div class="between">
-          <a href="${esc(f.url)}" target="_blank" rel="noopener"><strong>${esc(f.title)}</strong></a>
+          <a href="${esc(safeHttpUrl(f.url))}" target="_blank" rel="noopener noreferrer"><strong>${esc(f.title)}</strong></a>
           <div class="row"><span class="badge accent">${esc(RADAR_KIND_LABEL[f.kind] || f.kind)}</span><span class="badge">${esc(RADAR_STATUS_LABEL[f.status] || f.status)}</span></div>
         </div>
         <div class="meta"><span>${esc(f.source_provider)}</span>${f.stars != null ? `<span>★ ${fmtNum(f.stars)}</span>` : ""}${f.latest_release ? `<span class="mono">${esc(f.latest_release)}</span>` : ""}</div>

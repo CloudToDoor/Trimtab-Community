@@ -697,6 +697,7 @@ impl ReportingEngine {
 
     fn can_read_content(&self, actor: &ActorContext, report: &TrimtabReport) -> bool {
         report.kind == ReportKind::Bug
+            || report.created_by == actor.principal_id()
             || report.created_by == actor.actor
             || self.licensing.is_admin(actor)
     }
@@ -728,7 +729,10 @@ impl ReportingEngine {
         url: &str,
     ) -> Result<TrimtabReport, ReportError> {
         let report = self.load(report_id)?;
-        if report.created_by != actor.actor && !self.licensing.is_admin(actor) {
+        if report.created_by != actor.principal_id()
+            && report.created_by != actor.actor
+            && !self.licensing.is_admin(actor)
+        {
             return Err(ReportError::Forbidden(
                 "seul l'auteur du rapport ou un administrateur peut en confirmer la publication"
                     .to_string(),
@@ -1207,7 +1211,7 @@ fn store_report(
             new.project_id,
             new.task_id,
             duplicate_of,
-            actor.actor,
+            actor.principal_id(),
             actor.role.as_str(),
         ],
     )?;

@@ -2969,12 +2969,13 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "1.13.1"
+version = "1.13.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
  "futures-core",
+ "getrandom 0.4.4",
  "hex",
  "hmac 0.12.1",
  "http-body-util",
@@ -3008,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab-sync"
-version = "1.13.1"
+version = "1.13.2"
 dependencies = [
  "axum",
  "clap",

@@ -29,6 +29,46 @@ pub enum TransportOutcome {
     },
 }
 
+/// Valide une référence Git de réplication (ex. `refs/heads/main`, `refs/tags/v1.0.0`, D010).
+/// Empêche toute injection d'option (`-`) ou caractères spéciaux dans `git fetch`/`push`/`rev-parse`.
+pub fn validate_git_ref_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("référence Git vide".to_string());
+    }
+    if trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(format!("référence Git invalide : '{trimmed}'"));
+    }
+    if !(trimmed.starts_with("refs/heads/") || trimmed.starts_with("refs/tags/")) {
+        return Err(format!(
+            "référence Git refusée (préfixe refs/heads/ ou refs/tags/ requis) : '{trimmed}'"
+        ));
+    }
+    if trimmed.contains("..")
+        || trimmed.contains("@{")
+        || trimmed.contains("//")
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('.')
+        || trimmed.ends_with(".lock")
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, ':' | '\\' | '~' | '^' | '?' | '*' | '['))
+    {
+        return Err(format!("référence Git malformée : '{trimmed}'"));
+    }
+    let suffix = trimmed
+        .strip_prefix("refs/heads/")
+        .or_else(|| trimmed.strip_prefix("refs/tags/"))
+        .unwrap_or("");
+    if suffix.is_empty() || suffix.starts_with('.') || suffix.starts_with('-') {
+        return Err(format!("nom de branche/tag Git invalide : '{trimmed}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Exécute `fetch -> push ciblé (sans --force) -> clean` dans un `EphemeralWorkspace` (D012/D013).
 pub fn replicate_ref_ephemeral(
     work_dir: &Path,
@@ -37,6 +77,9 @@ pub fn replicate_ref_ephemeral(
     mirror: &MirrorDef,
     ref_name: &str,
 ) -> Result<TransportOutcome, ForgeError> {
+    let clean_ref = validate_git_ref_name(ref_name).map_err(ForgeError::InvalidPayload)?;
+    let source_url = validate_transport_url(&repo.source.clone_url)?;
+    let mirror_url = validate_transport_url(&mirror.clone_url)?;
     let ws =
         EphemeralWorkspace::create(work_dir, project_id, &format!("{}_{}", repo.id, mirror.id))?;
     let source_token = resolve_opt_secret(repo.source.token_env.as_deref())?;
@@ -54,16 +97,17 @@ pub fn replicate_ref_ephemeral(
     }
 
     // 2. Fetch ciblé de la seule référence concernée depuis la forge source.
-    let refspec = format!("{ref_name}:{ref_name}");
+    let refspec = format!("{clean_ref}:{clean_ref}");
     let fetch_out = git_base(
         ws.path(),
-        Some(&repo.source.clone_url),
+        Some(&source_url),
         Some(repo.source.provider),
         source_token.as_deref(),
     )
     .arg("fetch")
     .arg("--no-tags")
-    .arg(&repo.source.clone_url)
+    .arg("--")
+    .arg(&source_url)
     .arg(&refspec)
     .output()?;
     if !fetch_out.status.success() {
@@ -75,17 +119,18 @@ pub fn replicate_ref_ephemeral(
         });
     }
 
-    let synced_sha = resolve_local_ref_sha(ws.path(), ref_name).unwrap_or_default();
+    let synced_sha = resolve_local_ref_sha(ws.path(), &clean_ref).unwrap_or_default();
 
     // 3. Push strictement fast-forward vers le miroir (JAMAIS `--force` — D013).
     let push_out = git_base(
         ws.path(),
-        Some(&mirror.clone_url),
+        Some(&mirror_url),
         Some(mirror.provider),
         mirror_token.as_deref(),
     )
     .arg("push")
-    .arg(&mirror.clone_url)
+    .arg("--")
+    .arg(&mirror_url)
     .arg(&refspec)
     .output()?;
 
@@ -185,9 +230,8 @@ fn git_http_username(clone_url: &str, provider: Option<GitProviderKind>) -> &'st
     }
 }
 
-/// Injecte l'en-tête Git Smart HTTP Basic sans passer par un prompt interactif ni exposer le jeton.
-/// Désactive également tout gestionnaire d'identifiants OS (`credential.helper=` + `GCM_INTERACTIVE=never`)
-/// afin d'empêcher tout prompt graphique (Windows GCM) ou fuite de trousseau local (D010).
+/// Injecte l'en-tête Git Smart HTTP Basic sans passer par un prompt interactif ni exposer le jeton,
+/// et applique les options de durcissement Git (D010 : zéro `ext::`, zéro symlink, zéro fsmonitor).
 pub fn apply_git_http_auth(
     cmd: &mut Command,
     clone_url: &str,
@@ -196,12 +240,45 @@ pub fn apply_git_http_auth(
 ) {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("GCM_INTERACTIVE", "never");
+    cmd.env(
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o ConnectTimeout=15",
+    );
     cmd.arg("-c").arg("credential.helper=");
+    cmd.arg("-c").arg("protocol.ext.allow=never");
+    cmd.arg("-c").arg("core.symlinks=false");
+    cmd.arg("-c").arg("core.fsmonitor=false");
+    if !clone_url.trim().to_ascii_lowercase().starts_with("file://") && !allow_file_git_urls() {
+        cmd.arg("-c").arg("protocol.file.allow=never");
+    }
     if let Some(tok) = token {
         if let Some(header_cfg) = git_http_basic_auth_header(clone_url, provider, tok) {
             cmd.arg("-c").arg(header_cfg);
         }
     }
+}
+
+fn validate_transport_url(raw: &str) -> Result<String, ForgeError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ForgeError::InvalidPayload(format!(
+            "URL Git refusée : '{trimmed}'"
+        )));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.contains("::ext:") {
+        return Err(ForgeError::InvalidPayload(
+            "transport Git 'ext::' interdit (D010)".to_string(),
+        ));
+    }
+    if !lower.starts_with("file://") {
+        validate_git_clone_url(trimmed).map_err(ForgeError::InvalidPayload)?;
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Compacte la sortie d'erreur Git en masquant tout jeton brut ou encodé en Basic base64 (D010).
@@ -490,6 +567,8 @@ fn resolve_local_ref_sha(repo_dir: &Path, ref_name: &str) -> Option<String> {
         .arg("-C")
         .arg(repo_dir)
         .arg("rev-parse")
+        .arg("--verify")
+        .arg("--end-of-options")
         .arg(ref_name)
         .output()
         .ok()?;

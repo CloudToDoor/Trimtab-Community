@@ -160,6 +160,7 @@ echo {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\
 /// Bascule `auto` -> headless sans fichier de découverte : `design_status`, `/healthz` et `design_lint`.
 #[tokio::test]
 async fn auto_mode_without_port_file_runs_headless_with_clear_status_and_version() {
+    std::env::set_var("TRIMTAB_ALLOW_CUSTOM_DESIGN_BINARY", "1");
     let tmp = tempdir().expect("tempdir");
     let stub = create_headless_stub(tmp.path()).expect("stub");
     let missing_port_file = tmp.path().join("pas-de-gui").join(".op-mcp-port");

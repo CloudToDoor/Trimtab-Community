@@ -282,11 +282,21 @@ async fn execute_tool(
         }
         "graph_reindex_status" => {
             let job_id = req_str(args, "job_id")?;
+            let filter_project = opt_str(args, "project_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let job = state
                 .reindex
                 .get(job_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("job de réindexation introuvable : '{job_id}'"))?;
+            if let Some(pid) = filter_project {
+                if job.project_id != pid {
+                    return Err(format!(
+                        "job de réindexation introuvable pour le projet '{pid}' : '{job_id}'"
+                    ));
+                }
+            }
             let detailed = args
                 .get("detailed")
                 .and_then(Value::as_bool)
@@ -299,12 +309,25 @@ async fn execute_tool(
         }
         "graph_reindex_cancel" => {
             let job_id = req_str(args, "job_id")?;
+            let filter_project = opt_str(args, "project_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let job = state
                 .reindex
                 .get(job_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("job de réindexation introuvable : '{job_id}'"))?;
-            if job.actor != actor.actor && !state.licensing.is_admin(actor) {
+            if let Some(pid) = filter_project {
+                if job.project_id != pid {
+                    return Err(format!(
+                        "job de réindexation introuvable pour le projet '{pid}' : '{job_id}'"
+                    ));
+                }
+            }
+            if job.actor != actor.principal_id()
+                && job.actor != actor.actor
+                && !state.licensing.is_admin(actor)
+            {
                 return Err("seul l'auteur du job ou un administrateur peut l'annuler".to_string());
             }
             let snap = state.reindex.cancel(job_id).ok_or_else(|| {
@@ -637,16 +660,11 @@ async fn execute_tool(
 }
 
 /// Aligne `session_id` entre l'en-tête HTTP `X-Trimtab-Session` et l'argument MCP `session_id`
-/// sans jamais modifier le rôle `human`/`agent` (D010 / D013 / trimtab-I-0003).
+/// sans jamais modifier le rôle `human`/`agent` ni écraser un `sid` OIDC vérifié (D010 / D013).
 fn effective_actor(actor: &ActorContext, args: &Value) -> ActorContext {
-    let mut resolved = actor.clone();
-    if let Some(sid) = opt_str(args, "session_id")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        resolved.session_id = Some(sid.to_string());
-    }
-    resolved
+    actor
+        .clone()
+        .with_caller_session(opt_str(args, "session_id"))
 }
 
 fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
@@ -773,17 +791,38 @@ fn tool_cancel_task(state: &AppState, actor: &ActorContext, args: &Value) -> Res
 fn tool_reject_wait(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
     let eff = effective_actor(actor, args);
     let project_id = req_str(args, "project_id")?.to_string();
+    let wait_id = req_str(args, "wait_id")?.to_string();
+    let reason = req_str(args, "reason")?.to_string();
+    let linked_exec = state
+        .exec
+        .find_pending_by_wait_id(&project_id, &wait_id)
+        .map_err(|e| e.to_string())?;
     let wait = state
         .engine
         .reject_wait(
             &eff,
             RejectWaitCmd {
                 project_id: project_id.clone(),
-                wait_id: req_str(args, "wait_id")?.to_string(),
-                reason: req_str(args, "reason")?.to_string(),
+                wait_id,
+                reason: reason.clone(),
             },
         )
         .map_err(|e| e.to_string())?;
+    if let Some(pending) = linked_exec {
+        if let Ok(rejected_run) =
+            state
+                .exec
+                .reject_run(&eff, &project_id, &pending.id, Some(&reason))
+        {
+            state.emit_event(
+                project_id.clone(),
+                "exec",
+                "exec.rejected",
+                Some(&rejected_run.id),
+                &eff.actor,
+            );
+        }
+    }
     state.emit_event(
         project_id,
         "wait",
