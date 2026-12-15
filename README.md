@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.14.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.14.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.15.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.15.0"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
@@ -476,7 +476,8 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 - **Vault Git natif (`vaults[].git_url`)** : synchronisez directement un dépôt Git de notes Obsidian sans sidecar (`branch`, `token_env` via `*_FILE`, `subdir`, cache SQLite WAL `< 1 ms` et rafraîchissement `?refresh=true`). Initialisation en une commande via `trimtab init --remote <url> --project <id>`.
 - **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/ThibautChoppy/Trimtab/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
 - **Notification de mise à jour dans l'UI (V1.14.0)** : l'interface consulte `GET /v1/system/update-check` (cache serveur 6 h, zéro requête en environnement *air-gapped* avec `TRIMTAB_DISABLE_UPDATE_CHECK=1`) et affiche une pastille discrète dès qu'une nouvelle version stable est publiée, avec lien direct vers la release et commandes de mise à jour.
-- **RFCs & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)) et architecture du futur plan de contrôle de flotte ([`docs/rfc/RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md)).
+- **Trimtab Bridge — Contrôle de flotte Zero-Trust (Lot M1, V1.15.0, D024/D025)** : enrôlez une instance standalone auprès d'un serveur **Trimtab Bridge** (`trimtab enroll --bridge https://... --token <1-shot>`) ou déployez un *Policy Bundle* Ed25519 statique par MDM (`TRIMTAB_POLICY_BUNDLE_FILE` + `TRIMTAB_BRIDGE_PUBKEY_FILE`) pour filtrer les endpoints HTTP et outils MCP (*policy-wins*), imposer un profil de rigueur minimal, des règles obligatoires, des racines disque autorisées et une licence commerciale signée (`GET /v1/system/fleet`, `trimtab fleet status|keygen|sign-bundle|verify-bundle`).
+- **RFCs & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)) et spécification **Trimtab Bridge** ([`docs/rfc/RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md)).
 
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>

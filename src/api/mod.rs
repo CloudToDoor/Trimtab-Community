@@ -36,6 +36,7 @@ use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
 use crate::exec::{ExecEngine, ExecHealthSummary};
+use crate::fleet::FleetEngine;
 use crate::forge::ForgeEngine;
 use crate::licensing::{flags, LicenseInfo, LicensingEngine, LicensingHealth};
 use crate::mcp::handle_mcp_http;
@@ -68,6 +69,7 @@ pub struct AppState {
     pub oidc: OidcVerifier,
     pub licensing: LicensingEngine,
     pub reporting: ReportingEngine,
+    pub fleet: FleetEngine,
     pub reindex: ReindexJobManager,
     pub events: broadcast::Sender<LiveEvent>,
     pub sse_tickets: SseTicketStore,
@@ -142,6 +144,7 @@ impl AppState {
             .with_data(data);
             let _ = bus.send(ev);
         }));
+        let fleet = FleetEngine::unmanaged(db.clone());
         Ok(Self {
             config,
             db,
@@ -157,6 +160,7 @@ impl AppState {
             oidc,
             licensing,
             reporting,
+            fleet,
             reindex,
             events,
             sse_tickets: SseTicketStore::default(),
@@ -202,6 +206,16 @@ impl AppState {
     /// Remplace le vérificateur de mise à jour (utile pour les tests avec serveur local).
     pub fn with_update_checker(mut self, checker: UpdateChecker) -> Self {
         self.update_checker = checker;
+        self
+    }
+
+    /// Active le moteur Trimtab Bridge (Lot M1, RFC-0002) et applique la licence signée Ed25519
+    /// si le Policy Bundle actif en porte une (*policy-wins*).
+    pub fn with_fleet(mut self, fleet: FleetEngine) -> Self {
+        if let Some(signed_license) = fleet.signed_license_info() {
+            self = self.with_license(signed_license);
+        }
+        self.fleet = fleet;
         self
     }
 
@@ -511,6 +525,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/system/update-check",
             get(system_handlers::update_check),
         )
+        .route("/v1/system/fleet", get(system_handlers::fleet_status))
         .route(
             "/v1/admin/preferences",
             put(admin_handlers::update_instance_preferences),
@@ -605,8 +620,28 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/bootstrap",
             get(admin_handlers::admin_bootstrap_kit),
         )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            fleet_policy_middleware,
+        ))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Middleware *policy-wins* Trimtab Bridge (RFC-0002, Lot M1) : surcoût nul hors flotte ;
+/// bloque en 403 toute route HTTP interdite, expirée (`read_only` / `locked`) ou révoquée.
+async fn fleet_policy_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Err(denial) = state
+        .fleet
+        .check_http(request.method(), request.uri().path())
+    {
+        return system_handlers::fleet_denial_response(denial).into_response();
+    }
+    next.run(request).await
 }
 
 /// En-têtes de défense en profondeur posés sur chaque réponse. L'interface ne peut pas être

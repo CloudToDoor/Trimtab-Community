@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "1.14.0"
+version = "1.15.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3014,11 +3014,27 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "trimtab-fleet-proto",
+]
+
+[[package]]
+name = "trimtab-fleet-proto"
+version = "1.15.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hex",
+ "jiff",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
 name = "trimtab-sync"
-version = "1.14.0"
+version = "1.15.0"
 dependencies = [
  "axum",
  "clap",

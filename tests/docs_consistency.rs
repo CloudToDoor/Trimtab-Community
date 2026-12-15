@@ -94,6 +94,10 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
             "crates/trimtab-sync/Cargo.toml",
             format!("version = \"{version}\""),
         ),
+        (
+            "crates/trimtab-fleet-proto/Cargo.toml",
+            format!("version = \"{version}\""),
+        ),
     ];
 
     for (rel, needle) in expected_files {

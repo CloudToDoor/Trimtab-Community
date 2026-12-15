@@ -2,6 +2,21 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.15.0] — 2026-12-15
+
+### Ajouté — Trimtab Bridge (RFC-0002, D024, D025 — Lot M1)
+- **Contrat cryptographique et filaire indépendant (`crates/trimtab-fleet-proto`, zéro nouvelle dépendance externe)** :
+  - Primitives Ed25519 (`ed25519-dalek` 3.0.0 en Rust pur, `#![forbid(unsafe_code)]`) avec séparation de domaine stricte (`DOMAIN_POLICY_BUNDLE`, `DOMAIN_HTTP_REQUEST`), vérification `verify_strict`, trousseau multi-clés `TrustedKeyRing` (rotation par `key_id`) et enveloppe signée `SignedEnvelope<T>` (vérification avant désérialisation JSON).
+  - Schéma typé `PolicyBundleV1` (`endpoints`, `governance`, `filesystem`, `security`, `license`, `offline_grace_mode: read_only | locked`, `policy_revision` monotone anti-rollback) et types filaires (`EnrollmentRequest`, `EnrollmentResponse`, `HeartbeatRequest` sans code ni secret, `PolicyPullResponse`).
+- **Moteur flotte embarqué & `PolicyEnforcer` *policy-wins* (`src/fleet/`, migration `0009_v1_15_fleet_bridge.sql`)** :
+  - **Double mode d'activation** : fichier *Policy Bundle* signé Ed25519 statique pour déploiements MDM/Intune/Docker (`TRIMTAB_POLICY_BUNDLE_FILE` + `TRIMTAB_BRIDGE_PUBKEY_FILE`, démarrage *fail-closed* si invalide) **et** enrôlement pull-only TLS 1.3 auprès d'un serveur **Trimtab Bridge** (paire Ed25519 locale en `0600`, re-vérification à chaque redémarrage, worker de synchronisation périodique).
+  - **Application non contournable** : middleware HTTP Axum (`deny_http_prefixes` / `allow_http_prefixes` / `forbid_local_pack_edits`), filtrage MCP sur `tools/list` **et** `tools/call` (`deny_mcp_tools` / `allow_mcp_tools`), injection en tête des `mandatory_rules` dans `get_task_context` et `initialize.instructions`, contrôle `min_rigour_profile` sur `create_task`, confinement `allowed_*_roots`, et bascule *fail-closed* à expiration du bail hors ligne (`read_only` par défaut selon D025, `locked` ou `revoked` instantané).
+  - **Licence commerciale signée Ed25519 (`src/licensing/mod.rs`)** : `SignedBundleLicenseProvider` produisant `LicenseVerification::Signed` directement depuis le *Policy Bundle*.
+- **CLI, API & Interface Web (`src/cli/fleet.rs`, `src/api/system_handlers.rs`, `src/ui/experience.js`)** :
+  - Commandes `trimtab enroll --bridge <url> --token <one-time>` et `trimtab fleet {status|keygen|sign-bundle|verify-bundle}`.
+  - Endpoint authentifié `GET /v1/system/fleet` (documenté dans `/openapi.json`) et encart de conformité **Trimtab Bridge** dans « Licence & confiance » (invisible sur une instance autonome).
+- **Tests & cohérence** : nouvelle suite anti-bypass `tests/lot24_v1_15_0_bridge_policy_enforcer.rs` (MDM statique, altération, clé inconnue, rollback, expiration `read_only`/`locked`, révocation, enrôlement + heartbeat signé sur mock Bridge) et verrouillage lockstep de `crates/trimtab-fleet-proto/Cargo.toml` dans `tests/docs_consistency.rs`.
+
 ## [1.14.0] — 2026-12-15
 
 ### Ajouté
