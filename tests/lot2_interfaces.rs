@@ -327,7 +327,10 @@ async fn http_api_openapi_ui_and_human_wait_guard() {
         &app,
         Method::POST,
         "/v1/projects/default/waits",
-        &[("x-trimtab-actor", "agent-http")],
+        &[
+            ("x-trimtab-actor", "agent-http"),
+            ("x-trimtab-session", "s1"),
+        ],
         Some(json!({
             "task_id": task_id,
             "kind": "validation",

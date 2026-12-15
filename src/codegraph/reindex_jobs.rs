@@ -746,22 +746,47 @@ impl ReindexJobManager {
             .packs
             .get(&req.project_id)
             .ok_or_else(|| CodeGraphError::ProjectNotFound(req.project_id.clone()))?;
-        // Une requête API ou MCP ne peut nommer qu'une variable de jeton déclarée dans repos.yaml :
-        // sinon n'importe quelle variable d'environnement du serveur partirait vers l'hôte choisi.
-        if let Some(env) = req
+        // Une requête API ou MCP ne peut nommer qu'une variable de jeton associée à l'URL exacte
+        // du dépôt déclaré dans repos.yaml (D010). Un acteur `Agent` ne peut pas surcharger
+        // librement `clone_url` ou `auth_token_env` en dehors des dépôts déclarés.
+        let requested_url = req
+            .clone_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
+        let requested_env = req
             .auth_token_env
             .as_deref()
             .map(str::trim)
-            .filter(|e| !e.is_empty())
-        {
-            let declared = pack
-                .repos
-                .repositories
-                .iter()
-                .any(|r| r.source.token_env.as_deref() == Some(env));
-            if !declared {
+            .filter(|e| !e.is_empty());
+
+        if actor.role == ActorRole::Agent && (requested_url.is_some() || requested_env.is_some()) {
+            let matching_declared = pack.repos.repositories.iter().any(|r| {
+                let id_ok = req
+                    .repo_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none_or(|id| r.id == id);
+                let url_ok = requested_url.is_none_or(|u| r.source.clone_url.trim() == u);
+                let env_ok = requested_env.is_none_or(|e| r.source.token_env.as_deref() == Some(e));
+                id_ok && url_ok && env_ok
+            });
+            if !matching_declared {
+                return Err(CodeGraphError::InvalidInput(
+                    "un agent ne peut pas fournir un clone_url ou auth_token_env non déclaré dans repos.yaml (D010)".to_string(),
+                ));
+            }
+        }
+
+        if let Some(env) = requested_env {
+            let declared_for_target = pack.repos.repositories.iter().any(|r| {
+                r.source.token_env.as_deref() == Some(env)
+                    && requested_url.is_none_or(|u| r.source.clone_url.trim() == u)
+            });
+            if !declared_for_target {
                 return Err(CodeGraphError::InvalidInput(format!(
-                    "auth_token_env '{env}' n'est déclarée pour aucun dépôt de repos.yaml"
+                    "auth_token_env '{env}' n'est pas associée à cette URL dans repos.yaml"
                 )));
             }
         }
@@ -1393,12 +1418,7 @@ impl ReindexJobManager {
     pub fn scheduler_tick(&self, now: jiff::Timestamp) -> Vec<String> {
         let mut started = Vec::new();
         let registry = self.inner.packs.snapshot();
-        let system = ActorContext {
-            actor: "trimtab-scheduler".to_string(),
-            role: ActorRole::Agent,
-            session_id: None,
-            groups: Vec::new(),
-        };
+        let system = ActorContext::system("trimtab-scheduler");
         for pack in registry.projects.values() {
             let project_id = pack.project_id.as_str();
             let Ok(settings) = self.settings(project_id) else {
@@ -1483,12 +1503,7 @@ impl ReindexJobManager {
     pub fn trigger_boot_reindex_if_enabled(&self) -> Vec<String> {
         let mut started = Vec::new();
         let registry = self.inner.packs.snapshot();
-        let system = ActorContext {
-            actor: "trimtab-boot".to_string(),
-            role: ActorRole::Agent,
-            session_id: None,
-            groups: Vec::new(),
-        };
+        let system = ActorContext::system("trimtab-boot");
         for pack in registry.projects.values() {
             let project_id = pack.project_id.as_str();
             let Ok(settings) = self.settings(project_id) else {

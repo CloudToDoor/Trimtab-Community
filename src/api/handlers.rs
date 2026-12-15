@@ -185,13 +185,10 @@ pub struct TransitionBody {
 }
 
 fn with_optional_session(
-    mut actor: crate::domain::ActorContext,
+    actor: crate::domain::ActorContext,
     session_id: Option<&str>,
 ) -> crate::domain::ActorContext {
-    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
-        actor.session_id = Some(sid.to_string());
-    }
-    actor
+    actor.with_caller_session(session_id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -742,6 +739,18 @@ pub async fn resolve_wait(
     );
 
     if let Some(pending) = linked_exec {
+        if let Err(err) = state
+            .licensing
+            .require_module(crate::licensing::flags::MODULE_EXEC)
+        {
+            return Err((
+                StatusCode::PAYMENT_REQUIRED,
+                Json(json!({
+                    "error": "not_entitled",
+                    "message": err.to_string()
+                })),
+            ));
+        }
         let executed = state
             .exec
             .approve_run(

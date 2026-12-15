@@ -326,16 +326,49 @@ impl CodeGraphEngine {
         let (clone_url, branch, auth_token_env, optional) = match explicit_url {
             Some(url) => {
                 let configured = pack.repos.find_by_id(trimmed_repo);
-                // Le jeton déclaré d'un dépôt ne part que vers l'adresse déclarée de ce dépôt.
-                let configured_token = configured
-                    .filter(|r| r.source.clone_url.trim() == url)
-                    .and_then(|r| r.source.token_env.clone());
+                // Le jeton déclaré d'un dépôt ne part JAMAIS vers une URL différente de celle
+                // déclarée dans repos.yaml (D010). Une URL non déclarée ne peut utiliser aucun
+                // `auth_token_env` et doit satisfaire `validate_git_clone_url`.
+                let matched_repo = configured.filter(|r| r.source.clone_url.trim() == url);
+                let effective_token = match matched_repo {
+                    Some(repo) => match cmd
+                        .auth_token_env
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(req_env) if repo.source.token_env.as_deref() == Some(req_env) => {
+                            Some(req_env.to_string())
+                        }
+                        Some(req_env) => {
+                            return Err(CodeGraphError::InvalidInput(format!(
+                                "auth_token_env '{req_env}' ne correspond pas au dépôt déclaré pour cette URL (D010)"
+                            )));
+                        }
+                        None => repo.source.token_env.clone(),
+                    },
+                    None => {
+                        if cmd
+                            .auth_token_env
+                            .as_deref()
+                            .map(str::trim)
+                            .is_some_and(|s| !s.is_empty())
+                        {
+                            return Err(CodeGraphError::InvalidInput(
+                                "auth_token_env refusée pour une clone_url non déclarée dans repos.yaml (D010)".to_string(),
+                            ));
+                        }
+                        crate::forge::validate_git_clone_url(&url)
+                            .map_err(CodeGraphError::InvalidInput)?;
+                        None
+                    }
+                };
                 (
                     url,
                     cmd.branch
-                        .or_else(|| configured.and_then(|r| r.codegraph.branch.clone())),
-                    cmd.auth_token_env.or(configured_token),
-                    configured.is_some_and(|r| r.codegraph.optional),
+                        .or_else(|| matched_repo.and_then(|r| r.codegraph.branch.clone())),
+                    effective_token,
+                    matched_repo.is_some_and(|r| r.codegraph.optional),
                 )
             }
             None => {
@@ -1360,26 +1393,59 @@ fn resolve_internal_edge_targets(
     Ok(())
 }
 
+fn validate_codegraph_git_url(clone_url: &str) -> Result<&str, CodeGraphError> {
+    let trimmed = clone_url.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(CodeGraphError::InvalidInput(
+            "adresse de clonage refusée (caractère invalide ou option)".to_string(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.contains("::ext:") {
+        return Err(CodeGraphError::InvalidInput(
+            "adresse de clonage refusée (transport ext:: interdit)".to_string(),
+        ));
+    }
+    if !lower.starts_with("file://") {
+        crate::forge::validate_git_clone_url(trimmed).map_err(CodeGraphError::InvalidInput)?;
+    }
+    Ok(trimmed)
+}
+
+fn validate_codegraph_branch(branch: &str) -> Result<&str, CodeGraphError> {
+    let br = branch.trim();
+    if br.starts_with('-')
+        || br.contains('\0')
+        || br.chars().any(|c| c.is_control() || c.is_whitespace())
+        || br.contains("..")
+    {
+        return Err(CodeGraphError::InvalidInput(format!(
+            "nom de branche Git invalide : '{br}'"
+        )));
+    }
+    Ok(br)
+}
+
 fn remote_head_commit(
     clone_url: &str,
     provider: Option<GitProviderKind>,
     branch: Option<&str>,
     token: Option<&str>,
 ) -> Result<Option<String>, CodeGraphError> {
-    let trimmed_url = clone_url.trim();
-    if trimmed_url.starts_with('-') || trimmed_url.to_ascii_lowercase().starts_with("ext::") {
-        return Err(CodeGraphError::InvalidInput(
-            "adresse de clonage refusée (option ou transport ext::)".to_string(),
-        ));
-    }
+    let clean_url = validate_codegraph_git_url(clone_url)?;
     let mut cmd = Command::new("git");
-    apply_git_http_auth(&mut cmd, clone_url, provider, token);
+    apply_git_http_auth(&mut cmd, clean_url, provider, token);
     cmd.arg("ls-remote");
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--heads").arg("--").arg(clone_url);
-        cmd.arg(format!("refs/heads/{br}"));
+        let clean_br = validate_codegraph_branch(br)?;
+        cmd.arg("--heads").arg("--").arg(clean_url);
+        cmd.arg(format!("refs/heads/{clean_br}"));
     } else {
-        cmd.arg("--").arg(clone_url).arg("HEAD");
+        cmd.arg("--").arg(clean_url).arg("HEAD");
     }
     let output = cmd.output()?;
     if !output.status.success() {
@@ -1404,21 +1470,15 @@ fn shallow_clone_into(
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), CodeGraphError> {
-    // Une adresse qui commence par « - » serait lue comme une option de git, et les transports
-    // « ext:: » lancent une commande arbitraire.
-    let trimmed_url = clone_url.trim();
-    if trimmed_url.starts_with('-') || trimmed_url.to_ascii_lowercase().starts_with("ext::") {
-        return Err(CodeGraphError::InvalidInput(
-            "adresse de clonage refusée (option ou transport ext::)".to_string(),
-        ));
-    }
+    let clean_url = validate_codegraph_git_url(clone_url)?;
     let mut cmd = Command::new("git");
-    apply_git_http_auth(&mut cmd, clone_url, provider, token);
+    apply_git_http_auth(&mut cmd, clean_url, provider, token);
     cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--branch").arg(br);
+        let clean_br = validate_codegraph_branch(br)?;
+        cmd.arg("--branch").arg(clean_br);
     }
-    cmd.arg("--").arg(clone_url).arg(dest);
+    cmd.arg("--").arg(clean_url).arg(dest);
 
     let output = cmd.output()?;
     if !output.status.success() {

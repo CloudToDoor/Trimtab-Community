@@ -590,7 +590,7 @@ async fn settings_filter_repos_branches_and_ignored_files() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
-    let (st, job) = call(
+    let (st, err_agent_url) = call(
         &fx.app,
         Method::POST,
         "/v1/projects/big/graph/reindex",
@@ -598,10 +598,20 @@ async fn settings_filter_repos_branches_and_ignored_files() {
         Some(json!({ "repo_id": "evil", "clone_url": "--upload-pack=touch /tmp/x", "wait": true })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{job}");
-    assert_eq!(job["status"], "failed", "{job}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err_agent_url}");
+
+    let (st, job) = call(
+        &fx.app,
+        Method::POST,
+        "/v1/projects/big/graph/reindex",
+        HUMAN,
+        Some(json!({ "repo_id": "evil", "clone_url": "--upload-pack=touch /tmp/x", "wait": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{job}");
     assert!(
-        job.to_string().contains("adresse de clonage refusée"),
+        job.to_string().contains("URL Git invalide")
+            || job.to_string().contains("adresse de clonage refusée"),
         "{job}"
     );
 

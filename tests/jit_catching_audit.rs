@@ -372,9 +372,20 @@ async fn admin_api_enforces_human_role_hot_reloads_packs_and_runs_jit_advisor() 
         Some(1)
     );
 
-    let (st, pack_info) = req_json(&app, "GET", "/v1/admin/projects/alpha/pack", &[], None)
+    let (st_agent_pack, _) = req_json(&app, "GET", "/v1/admin/projects/alpha/pack", &[], None)
         .await
-        .expect("pack");
+        .expect("pack agent");
+    assert_eq!(st_agent_pack, StatusCode::FORBIDDEN);
+
+    let (st, pack_info) = req_json(
+        &app,
+        "GET",
+        "/v1/admin/projects/alpha/pack",
+        &[("x-trimtab-actor", "thibaut"), ("x-trimtab-role", "human")],
+        None,
+    )
+    .await
+    .expect("pack");
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         pack_info.get("project_id").and_then(Value::as_str),
@@ -393,11 +404,22 @@ async fn admin_api_enforces_human_role_hot_reloads_packs_and_runs_jit_advisor() 
         .and_then(Value::as_object)
         .is_some_and(|m| !m.is_empty()));
 
-    let (st, boot) = req_json(
+    let (st_agent_boot, _) = req_json(
         &app,
         "GET",
         "/v1/admin/bootstrap?project_id=alpha&api_url=http://127.0.0.1:7420",
         &[],
+        None,
+    )
+    .await
+    .expect("bootstrap agent");
+    assert_eq!(st_agent_boot, StatusCode::FORBIDDEN);
+
+    let (st, boot) = req_json(
+        &app,
+        "GET",
+        "/v1/admin/bootstrap?project_id=alpha&api_url=http://127.0.0.1:7420",
+        &[("x-trimtab-actor", "thibaut"), ("x-trimtab-role", "human")],
         None,
     )
     .await
@@ -453,9 +475,15 @@ async fn admin_api_enforces_human_role_hot_reloads_packs_and_runs_jit_advisor() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(rel.get("projects_count").and_then(Value::as_u64), Some(2));
 
-    let (st, _) = req_json(&app, "GET", "/v1/admin/projects/beta/pack", &[], None)
-        .await
-        .expect("beta pack live");
+    let (st, _) = req_json(
+        &app,
+        "GET",
+        "/v1/admin/projects/beta/pack",
+        &[("x-trimtab-actor", "thibaut"), ("x-trimtab-role", "human")],
+        None,
+    )
+    .await
+    .expect("beta pack live");
     assert_eq!(st, StatusCode::OK);
 
     let (st, cp) = req_json(

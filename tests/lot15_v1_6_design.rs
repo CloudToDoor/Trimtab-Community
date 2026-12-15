@@ -355,7 +355,10 @@ async fn send_json(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let req_builder = Request::builder().method(method).uri(uri);
+    let req_builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-trimtab-session", "sess-live");
     let req = match body {
         Some(v) => req_builder
             .header("content-type", "application/json")
@@ -446,6 +449,7 @@ echo {\"ok\":true,\"pageCount\":1,\"nodeCount\":3,\"warnings\":[]}\r\n";
 
 #[tokio::test]
 async fn design_disabled_and_unreachable_degrade_cleanly_without_breaking_healthz() {
+    std::env::set_var("TRIMTAB_ALLOW_CUSTOM_DESIGN_BINARY", "1");
     let tmp = tempdir().expect("tempdir");
     let packs_root = tmp.path().join("packs");
     write_pack(&packs_root, "off_proj", None).expect("off pack");
@@ -674,6 +678,7 @@ async fn design_live_http_discovery_inspect_apply_screenshot_evidence_and_export
 
 #[tokio::test]
 async fn design_headless_fallback_and_figma_import_work_with_portable_stubs() {
+    std::env::set_var("TRIMTAB_ALLOW_CUSTOM_DESIGN_BINARY", "1");
     let tmp = tempdir().expect("tempdir");
     let packs_root = tmp.path().join("packs");
     let desktop_stub = create_portable_headless_stub(tmp.path()).expect("headless stub");

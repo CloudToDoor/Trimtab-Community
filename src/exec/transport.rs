@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, STANDARD_NO_PAD as B64_NO_PAD};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::exec::ExecError;
@@ -159,14 +160,47 @@ impl SshExecTransport {
             .arg(format!("{}@{}", req.target.user, req.target.host))
             .arg(&remote_cmd);
 
-        let wait_res = tokio::time::timeout(req.timeout, cmd.output()).await;
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let max_capture =
+            u64::try_from(req.max_output_bytes.saturating_mul(2).max(16_384)).unwrap_or(131_072);
+
+        let mut child = cmd.spawn().map_err(|io_err| {
+            ExecError::Transport(format!(
+                "échec d'invocation de '{}' : {io_err}",
+                self.ssh_binary
+            ))
+        })?;
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let wait_fut = async {
+            let stdout_fut = async {
+                let mut buf = Vec::new();
+                if let Some(out) = stdout_pipe {
+                    let _ = out.take(max_capture).read_to_end(&mut buf).await;
+                }
+                buf
+            };
+            let stderr_fut = async {
+                let mut buf = Vec::new();
+                if let Some(err) = stderr_pipe {
+                    let _ = err.take(max_capture).read_to_end(&mut buf).await;
+                }
+                buf
+            };
+            let (status_res, stdout_bytes, stderr_bytes) =
+                tokio::join!(child.wait(), stdout_fut, stderr_fut);
+            status_res.map(|status| (status, stdout_bytes, stderr_bytes))
+        };
+
+        let wait_res = tokio::time::timeout(req.timeout, wait_fut).await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         match wait_res {
-            Ok(Ok(output)) => {
-                let exit_code = output.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            Ok(Ok((status, stdout_bytes, stderr_bytes))) => {
+                let exit_code = status.code().unwrap_or(-1);
+                let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+                let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
                 Ok(TransportOutput {
                     exit_code,
                     stdout,
@@ -179,17 +213,20 @@ impl SshExecTransport {
                 "échec d'invocation de '{}' : {io_err}",
                 self.ssh_binary
             ))),
-            Err(_) => Ok(TransportOutput {
-                exit_code: 124,
-                stdout: String::new(),
-                stderr: format!(
-                    "délai d'exécution dépassé ({} s) sur la cible '{}'",
-                    req.timeout.as_secs(),
-                    req.target.id
-                ),
-                duration_ms,
-                timed_out: true,
-            }),
+            Err(_) => {
+                let _ = child.start_kill();
+                Ok(TransportOutput {
+                    exit_code: 124,
+                    stdout: String::new(),
+                    stderr: format!(
+                        "délai d'exécution dépassé ({} s) sur la cible '{}'",
+                        req.timeout.as_secs(),
+                        req.target.id
+                    ),
+                    duration_ms,
+                    timed_out: true,
+                })
+            }
         }
     }
 
@@ -371,7 +408,7 @@ pub fn build_remote_shell_command(
     sudo_command: &str,
 ) -> String {
     let body = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(dir) => format!("cd {} && {}", posix_single_quote(dir), command),
+        Some(dir) => format!("cd -- {} && {}", posix_single_quote(dir), command),
         None => command.to_string(),
     };
     if become_root {
@@ -416,11 +453,18 @@ impl EphemeralSshDir {
             })
             .collect();
         let dir = work_dir.join(format!("exec-ssh-{safe_target}-{pid}-{seq}"));
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(work_dir)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir_all(&dir)?;
         }
         Ok(Self {
             dir,
@@ -430,11 +474,21 @@ impl EphemeralSshDir {
 
     fn write_secret_file(&self, name: &str, content: &[u8]) -> Result<PathBuf, ExecError> {
         let path = self.dir.join(name);
-        std::fs::write(&path, content)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            file.write_all(content)?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, content)?;
         }
         Ok(path)
     }
@@ -505,13 +559,13 @@ mod tests {
         assert_eq!(plain, "uptime");
 
         let with_cwd = build_remote_shell_command("ls -la", Some("/srv/app's"), false, "sudo -n");
-        assert_eq!(with_cwd, "cd '/srv/app'\\''s' && ls -la");
+        assert_eq!(with_cwd, "cd -- '/srv/app'\\''s' && ls -la");
 
         let with_become =
             build_remote_shell_command("systemctl restart app", Some("/srv"), true, "sudo -n");
         assert_eq!(
             with_become,
-            "sudo -n -- /bin/sh -lc 'cd '\\''/srv'\\'' && systemctl restart app'"
+            "sudo -n -- /bin/sh -lc 'cd -- '\\''/srv'\\'' && systemctl restart app'"
         );
     }
 

@@ -11,7 +11,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::api::auth::{extract_actor, require_human_admin, ApiErrorResponse};
+use crate::api::auth::{extract_actor, require_instance_admin, ApiErrorResponse};
 use crate::api::AppState;
 use crate::cli::bootstrap::{
     render_bootstrap_markdown, render_onboarding_agent_prompt, render_preflight_check_prompt,
@@ -60,6 +60,7 @@ pub async fn admin_overview(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
+    let is_admin = state.licensing.is_admin(&actor);
     let storage = state
         .db
         .storage_stats(&state.config.db_path)
@@ -96,8 +97,8 @@ pub async fn admin_overview(
     let qdrant_reachable = probe_qdrant(&state.config.qdrant_url).await;
     let oidc = &state.config.oidc;
 
-    Ok(Json(json!({
-        "engine": {
+    let engine_json = if is_admin {
+        json!({
             "name": "trimtab",
             "version": env!("CARGO_PKG_VERSION"),
             "uptime_seconds": state.started_at.elapsed().as_secs(),
@@ -113,11 +114,27 @@ pub async fn admin_overview(
             "onnx_feature_enabled": AppConfig::onnx_feature_enabled(),
             "ast_languages": ["rust", "javascript", "typescript", "python", "go", "c", "cpp", "java", "c_sharp"],
             "git_providers": ["forgejo", "github", "generic_git", "gitea", "codeberg", "gogs", "gitlab", "bitbucket", "azure_devops"]
-        },
+        })
+    } else {
+        json!({
+            "name": "trimtab",
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime_seconds": state.started_at.elapsed().as_secs(),
+            "qdrant_reachable": qdrant_reachable,
+            "llm_mode": state.config.llm_mode,
+            "onnx_feature_enabled": AppConfig::onnx_feature_enabled(),
+            "ast_languages": ["rust", "javascript", "typescript", "python", "go", "c", "cpp", "java", "c_sharp"],
+            "git_providers": ["forgejo", "github", "generic_git", "gitea", "codeberg", "gogs", "gitlab", "bitbucket", "azure_devops"]
+        })
+    };
+
+    Ok(Json(json!({
+        "engine": engine_json,
         "viewer": {
             "actor": actor.actor,
             "role": actor.role.as_str(),
-            "can_admin": actor.role.can_modify_config(),
+            "can_admin": is_admin,
+            "is_admin": is_admin,
             "can_resolve_blocking_wait": actor.role.can_resolve_wait(true)
         },
         "security": {
@@ -150,7 +167,8 @@ pub async fn inspect_project_pack(
     headers: HeaderMap,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
     let Some(pack) = state.packs.get(&project_id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -224,7 +242,7 @@ pub async fn validate_project_draft(
     Json(draft): Json<ProjectPackDraft>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let target_dir = state.config.data_packs_dir().join(draft.project_id.trim());
     let (_, report) = validate_and_render_draft(&draft, &target_dir);
@@ -247,7 +265,7 @@ pub async fn parse_project_yaml_import(
     Json(body): Json<ParseYamlImportBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let existing = body
         .project_id
@@ -275,7 +293,7 @@ pub async fn create_project_pack(
     Json(draft): Json<ProjectPackDraft>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let project_id = draft.project_id.trim().to_string();
     if let Some(existing) = state.packs.get(&project_id) {
@@ -321,7 +339,7 @@ pub async fn update_project_pack(
     Json(mut draft): Json<ProjectPackDraft>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let Some(existing) = state.packs.get(&project_id) else {
         return Err((
@@ -483,7 +501,7 @@ pub async fn reload_packs(
     Query(q): Query<ReloadPacksQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let before = state.packs.snapshot();
     let data_dir = state.config.data_packs_dir();
@@ -563,7 +581,8 @@ pub async fn list_pack_files(
     headers: HeaderMap,
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
     let Some(pack) = state.packs.get(&project_id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -607,7 +626,8 @@ pub async fn read_pack_file(
     headers: HeaderMap,
     Path((project_id, file_name)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
     if !is_allowed_pack_file(&file_name) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -664,7 +684,7 @@ pub async fn write_pack_file(
     Json(body): Json<WritePackFileBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     if !is_allowed_pack_file(&file_name) {
         return Err((
@@ -759,7 +779,7 @@ pub async fn promote_pack_overlay(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let Some(pack) = state.packs.get(&project_id) else {
         return Err((
@@ -806,7 +826,7 @@ pub async fn remove_pack_overlay(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let Some(pack) = state.packs.get(&project_id) else {
         return Err((
@@ -858,7 +878,7 @@ pub async fn checkpoint_wal(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let report = state
         .db
@@ -892,7 +912,7 @@ pub async fn export_backup_json(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let data_packs = state.config.data_packs_dir();
     let snapshot = state
@@ -919,7 +939,7 @@ pub async fn create_hot_backup_snapshot(
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -939,13 +959,7 @@ pub async fn create_hot_backup_snapshot(
         .db
         .backup_sqlite_to(&dest)
         .map_err(map_storage_error)?;
-    state.emit_event(
-        "*",
-        "system",
-        "backup_snapshot_created",
-        Some(&report.path),
-        &actor.actor,
-    );
+    state.emit_event("*", "system", "backup_snapshot_created", None, &actor.actor);
 
     Ok((
         StatusCode::CREATED,
@@ -964,7 +978,7 @@ pub async fn restore_backup_json(
     Json(body): Json<RestoreBackupBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
     // Restaurer l'état d'instance réécrit les surcharges de feature flags et l'acceptation des
     // conditions : même exigence que pour les modifier directement.
     if body.snapshot.instance.is_some() && !state.licensing.is_admin(&actor) {
@@ -1023,7 +1037,8 @@ pub async fn admin_bootstrap_kit(
     headers: HeaderMap,
     Query(q): Query<BootstrapQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
     let api_clean = q.api_url.trim_end_matches('/');
     let project_name = state
         .packs
@@ -1102,12 +1117,15 @@ pub struct SyncInferenceBody {
 }
 
 /// `GET /v1/admin/inference/discover` : découvre en direct les modèles installés/chargés d'un serveur local (LM Studio v1 ou Ollama).
+/// Strictement réservé aux administrateurs d'instance ; une variable `api_key_env` n'est résolue
+/// que si le couple exact `(base_url, api_key_env)` est déjà déclaré dans un pack chargé (D010).
 pub async fn discover_local_models(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<DiscoverModelsQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
     let preset = q.preset.as_deref().unwrap_or("lmstudio").trim();
     let (kind, default_url) = match preset.to_ascii_lowercase().as_str() {
         "ollama" => (LocalServerKind::Ollama, "http://host.docker.internal:11434"),
@@ -1138,11 +1156,48 @@ pub async fn discover_local_models(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(var) => crate::security::resolve_secret(var).ok().flatten(),
+        Some(var) => {
+            if !is_declared_inference_secret_for_url(&state, base_url, var) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "forbidden",
+                        "message": "api_key_env refusée : seule une variable déjà associée à cette exacte base_url dans un pack chargé est autorisée (D010)"
+                    })),
+                ));
+            }
+            crate::security::resolve_secret(var).ok().flatten()
+        }
         None => None,
     };
     let discovery = discover_server_models(kind, base_url, api_key.as_deref()).await;
     Ok(Json(json!(discovery)))
+}
+
+fn is_declared_inference_secret_for_url(
+    state: &AppState,
+    base_url: &str,
+    api_key_env: &str,
+) -> bool {
+    let target = base_url.trim().trim_end_matches('/');
+    let registry = state.packs.snapshot();
+    registry.projects.values().any(|pack| {
+        [
+            &pack.inference.code_embeddings,
+            &pack.inference.docs_embeddings,
+            &pack.inference.code_summarizer,
+            &pack.inference.advisor,
+        ]
+        .into_iter()
+        .any(|prof| {
+            prof.api_key_env.as_deref().map(str::trim) == Some(api_key_env)
+                && prof
+                    .base_url
+                    .as_deref()
+                    .map(|u| u.trim().trim_end_matches('/'))
+                    == Some(target)
+        })
+    })
 }
 
 /// `GET /v1/admin/projects/{project_id}/inference/models` : découverte live des modèles installés/chargés
@@ -1153,7 +1208,8 @@ pub async fn inspect_project_inference_models(
     Path(project_id): Path<String>,
     Query(q): Query<DiscoverModelsQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_instance_admin(&state, &actor)?;
 
     // Mode découverte directe si `preset` ou `base_url` est passé en query param (pratique depuis l'UI)
     if q.preset.as_deref().is_some_and(|s| !s.trim().is_empty())
@@ -1287,7 +1343,7 @@ pub async fn sync_project_inference_model(
     Json(body): Json<SyncInferenceBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let Some(pack) = state.packs.get(&project_id) else {
         return Err((
@@ -1423,7 +1479,7 @@ pub async fn update_instance_preferences(
     Json(body): Json<UpdateInstancePreferencesBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    require_human_admin(&actor)?;
+    require_instance_admin(&state, &actor)?;
 
     let cleaned = body
         .default_project_id

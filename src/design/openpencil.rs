@@ -85,8 +85,11 @@ impl OpenPencilAdapter {
         let mut live_args = arguments.clone();
         if let Some(fp) = file_path {
             if let Some(obj) = live_args.as_object_mut() {
-                obj.entry("filePath".to_string())
-                    .or_insert_with(|| Value::String(fp.display().to_string()));
+                // Force l'écrasement de `filePath` par le chemin confiné (jamais `or_insert_with`, D010).
+                obj.insert(
+                    "filePath".to_string(),
+                    Value::String(fp.display().to_string()),
+                );
             }
         }
 

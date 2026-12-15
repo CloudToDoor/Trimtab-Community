@@ -1117,6 +1117,16 @@ impl ExecEngine {
                     target.id
                 )));
             }
+            // Re-vérifie `denied_patterns` à l'approbation en cas de rechargement de `exec.yaml`.
+            if let Some(matched) = target
+                .denied_patterns
+                .iter()
+                .find(|pat| crate::exec::policy::matches_denied_pattern(pat, &current.command))
+            {
+                return Err(ExecError::CommandDenied(format!(
+                    "commande désormais interdite par denied_patterns ('{matched}')"
+                )));
+            }
 
             // 5. Consomme atomiquement le jeton d'approbation (`consumed_at IS NULL`).
             let changed = tx

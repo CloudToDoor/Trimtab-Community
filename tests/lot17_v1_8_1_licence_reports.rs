@@ -693,11 +693,10 @@ async fn the_interface_is_hardened_and_ships_the_v1_8_1_experience() {
         let (_, headers, _) = fetch_text(&app, uri).await;
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         assert_eq!(header("x-frame-options"), Some("DENY"), "{uri}");
-        assert_eq!(
-            header("content-security-policy"),
-            Some("frame-ancestors 'none'"),
-            "{uri}"
-        );
+        let csp = header("content-security-policy").unwrap_or("");
+        assert!(csp.contains("frame-ancestors 'none'"), "{uri}: {csp}");
+        assert!(csp.contains("script-src 'self'"), "{uri}: {csp}");
+        assert!(csp.contains("object-src 'none'"), "{uri}: {csp}");
         assert_eq!(header("x-content-type-options"), Some("nosniff"), "{uri}");
         assert_eq!(header("referrer-policy"), Some("no-referrer"), "{uri}");
     }
@@ -1381,9 +1380,9 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     assert_eq!(st, StatusCode::OK, "{done}");
     assert_eq!(done["published_by"], "alice");
 
-    // Sauvegarde JSON : l'état d'instance (dont le texte de la faille) ne sort que pour un
-    // administrateur, et lui seul peut le restaurer.
-    let (st, as_human) = send(
+    // Sauvegarde JSON : export et restauration sont strictement réservés au groupe administrateur
+    // (un humain non-admin ni un agent ne peuvent exporter ni écraser la base / `/data/packs`).
+    let (st, _) = send(
         &app,
         Method::GET,
         "/v1/admin/backup/export",
@@ -1391,10 +1390,7 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(as_human.get("instance").is_none(), "{as_human}");
-    assert_eq!(as_human["counts"]["trimtab_reports"], 0);
-    assert!(!as_human.to_string().contains("Signalement privé"));
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, as_admin) = send(
         &app,
         Method::GET,
@@ -1417,18 +1413,17 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    for (token, snapshot, expected) in [
-        (&human, &as_admin, StatusCode::FORBIDDEN),
-        (&agent, &as_human, StatusCode::FORBIDDEN),
-        (&human, &as_human, StatusCode::OK),
-        (&admin, &as_admin, StatusCode::OK),
+    for (token, expected) in [
+        (&human, StatusCode::FORBIDDEN),
+        (&agent, StatusCode::FORBIDDEN),
+        (&admin, StatusCode::OK),
     ] {
         let (st, out) = send(
             &app,
             Method::POST,
             "/v1/admin/backup/restore",
             Caller::Bearer(token),
-            Some(json!({ "snapshot": snapshot, "replace": false })),
+            Some(json!({ "snapshot": as_admin, "replace": false })),
         )
         .await;
         assert_eq!(st, expected, "{out}");

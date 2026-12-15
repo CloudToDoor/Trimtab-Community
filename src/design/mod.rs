@@ -802,6 +802,7 @@ impl DesignEngine {
                         continue;
                     };
                     let target = root_out.join(rel_path);
+                    reject_symlinks_under(&root_out, rel_path)?;
                     if let Some(parent) = target.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
@@ -953,6 +954,7 @@ impl DesignEngine {
         }
 
         validate_raw_tool_policy(project_id, &pack.design, tool)?;
+        reject_unconfined_path_arguments(&cmd.arguments)?;
 
         let resolved_file = match cmd
             .file_path
@@ -1329,6 +1331,17 @@ pub fn resolve_confined_output_path(
         first_root.join(input)
     };
 
+    // Rejette immédiatement tout lien symbolique sur la cible finale (y compris un symlink cassé
+    // pour lequel `Path::exists()` renvoie `false`, CWE-59).
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() {
+            return Err(DesignError::PathOutsideWorkspace(format!(
+                "lien symbolique interdit pour '{}'",
+                raw.trim()
+            )));
+        }
+    }
+
     if candidate.exists() {
         let canon = std::fs::canonicalize(&candidate)?;
         if !roots.iter().any(|root| canon.starts_with(root)) {
@@ -1340,10 +1353,19 @@ pub fn resolve_confined_output_path(
         return Ok(canon);
     }
 
-    // Remonte jusqu'à l'ancêtre existant le plus profond et accumule les segments restants.
+    // Remonte jusqu'à l'ancêtre existant le plus profond et accumule les segments restants,
+    // tout en rejetant tout symlink intermédiaire (même cassé).
     let mut missing_segments = Vec::new();
     let mut cursor = candidate.as_path();
     while !cursor.exists() {
+        if let Ok(meta) = std::fs::symlink_metadata(cursor) {
+            if meta.file_type().is_symlink() {
+                return Err(DesignError::PathOutsideWorkspace(format!(
+                    "lien symbolique interdit dans le chemin '{}'",
+                    raw.trim()
+                )));
+            }
+        }
         let Some(file_name) = cursor.file_name() else {
             return Err(DesignError::PathOutsideWorkspace(format!(
                 "aucun ancêtre valide pour '{}'",
@@ -1373,6 +1395,71 @@ pub fn resolve_confined_output_path(
         rebuilt.push(seg);
     }
     Ok(rebuilt)
+}
+
+fn reject_symlinks_under(root: &Path, rel_path: &Path) -> Result<(), DesignError> {
+    let mut current = root.to_path_buf();
+    for comp in rel_path.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(DesignError::PathOutsideWorkspace(
+                "composant de chemin non autorisé".to_string(),
+            ));
+        };
+        current.push(seg);
+        if let Ok(meta) = std::fs::symlink_metadata(&current) {
+            if meta.file_type().is_symlink() {
+                return Err(DesignError::PathOutsideWorkspace(format!(
+                    "lien symbolique interdit dans le répertoire d'export : '{}'",
+                    current.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rejette toute clé de chemin dans `arguments` de `design_call_raw` afin d'imposer le passage
+/// par le champ `file_path` confiné (anti-bypass de `workspace_roots`, D010).
+fn reject_unconfined_path_arguments(val: &Value) -> Result<(), DesignError> {
+    const FORBIDDEN_PATH_KEYS: &[&str] = &[
+        "filepath",
+        "file_path",
+        "path",
+        "outputpath",
+        "output_path",
+        "outputdir",
+        "output_dir",
+        "inputpath",
+        "input_path",
+        "targetpath",
+        "target_path",
+        "destpath",
+        "dest_path",
+        "destination",
+        "sourcepath",
+        "source_path",
+    ];
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let norm = k.trim().to_ascii_lowercase();
+                if FORBIDDEN_PATH_KEYS.contains(&norm.as_str()) {
+                    return Err(DesignError::PathOutsideWorkspace(format!(
+                        "clé de chemin '{k}' interdite dans 'arguments' de design_call_raw : utilisez le champ confiné 'file_path'"
+                    )));
+                }
+                reject_unconfined_path_arguments(v)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                reject_unconfined_path_arguments(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn scan_design_files(

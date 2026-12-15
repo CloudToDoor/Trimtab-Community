@@ -183,15 +183,9 @@ pub async fn submit_exec_run(
     Path(project_id): Path<String>,
     Json(body): Json<SubmitExecBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let mut actor = extract_actor(&headers, &state.oidc).await?;
-    if let Some(sid) = body
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        actor.session_id = Some(sid.to_string());
-    }
+    let actor = extract_actor(&headers, &state.oidc)
+        .await?
+        .with_caller_session(body.session_id.as_deref());
 
     let outcome = state
         .exec

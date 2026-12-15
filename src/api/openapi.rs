@@ -50,7 +50,15 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/events",
         &[(
             "get",
-            "Flux temps réel natif Server-Sent Events (SSE, keep-alive 25 s, compatible mode local et OIDC)",
+            "Flux temps réel natif Server-Sent Events (SSE, keep-alive 25 s, compatible mode local et OIDC via ticket éphémère ou Bearer)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/events/ticket",
+        &[(
+            "post",
+            "Émet un ticket SSE éphémère à usage unique (30 s) évitant l'exposition du JWT dans l'URL",
         )],
     );
 

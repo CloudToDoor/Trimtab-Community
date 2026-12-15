@@ -957,6 +957,7 @@ async fn lot5_graph_reindex_auto_syncs_qdrant_and_supports_semantic_search_filte
     let app = router(AppState::new(config, db, packs).expect("state"));
 
     // 1. POST /graph/reindex indexe l'AST SQLite ET déclenche automatiquement la sync vectorielle Qdrant
+    std::env::set_var("TRIMTAB_ALLOW_FILE_GIT_URL", "1");
     let clone_url = format!(
         "file:///{}",
         repo_dir

@@ -680,9 +680,9 @@ impl Database {
                 snapshot.schema_version, BACKUP_SCHEMA_VERSION
             )));
         }
-        if !snapshot.payload_sha256.is_empty() && !snapshot_checksum_matches(snapshot)? {
+        if snapshot.payload_sha256.trim().is_empty() || !snapshot_checksum_matches(snapshot)? {
             return Err(StorageError::Backup(
-                "checksum SHA-256 du snapshot JSON invalide (archive corrompue ou altérée)"
+                "checksum SHA-256 du snapshot JSON manquant ou invalide (archive corrompue ou altérée)"
                     .to_string(),
             ));
         }
@@ -1115,6 +1115,9 @@ pub fn restore_backup_bundle(
     let manifest: BundleBackupManifest = serde_json::from_str(&raw_manifest)
         .map_err(|e| StorageError::Backup(format!("manifest.json invalide : {e}")))?;
 
+    validate_bundle_rel_entry(&manifest.sqlite_file, "sqlite_file")?;
+    validate_bundle_rel_entry(&manifest.data_packs_dir, "data_packs_dir")?;
+
     let sqlite_src = bundle_dir.join(&manifest.sqlite_file);
     let actual_sha = sha256_file(&sqlite_src)?;
     if actual_sha != manifest.sqlite_sha256 {
@@ -1485,11 +1488,56 @@ fn write_data_packs_tree(
     let mut count = 0;
     for (rel, content) in files {
         validate_pack_relative_path(rel)?;
+        let mut cursor = dest_root.to_path_buf();
+        for comp in Path::new(rel).components() {
+            if let Component::Normal(seg) = comp {
+                cursor.push(seg);
+                if let Ok(meta) = fs::symlink_metadata(&cursor) {
+                    if meta.file_type().is_symlink() {
+                        return Err(StorageError::Backup(format!(
+                            "lien symbolique interdit dans data_packs lors de la restauration : '{rel}'"
+                        )));
+                    }
+                }
+            }
+        }
         let target = dest_root.join(rel);
         write_file_atomic(&target, content.as_bytes())?;
         count += 1;
     }
     Ok(count)
+}
+
+fn validate_bundle_rel_entry(raw: &str, field: &str) -> Result<(), StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed.contains(':')
+    {
+        return Err(StorageError::Backup(format!(
+            "champ manifest '{field}' refusé (sécurité) : '{raw}'"
+        )));
+    }
+    let path = Path::new(trimmed);
+    let mut normals = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => normals += 1,
+            _ => {
+                return Err(StorageError::Backup(format!(
+                    "traversal interdit dans manifest '{field}' : '{raw}'"
+                )));
+            }
+        }
+    }
+    if normals == 0 {
+        return Err(StorageError::Backup(format!(
+            "champ manifest '{field}' vide"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_pack_relative_path(rel: &str) -> Result<(), StorageError> {

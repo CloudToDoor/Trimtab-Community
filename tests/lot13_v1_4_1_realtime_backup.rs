@@ -303,10 +303,40 @@ async fn sse_enforces_oidc_bearer_and_query_access_token() {
     )
     .expect("sign jwt");
 
-    // 2. Avec `?access_token=` (flux navigateur EventSource) -> 200 + connected
-    let req_q = Request::builder()
+    // 2a. `?access_token=` en URL est refusé (anti-fuite JWT dans les journaux proxy, CWE-598)
+    let req_legacy_q = Request::builder()
         .method(Method::GET)
         .uri(format!("/v1/projects/trimtab/events?access_token={token}"))
+        .body(Body::empty())
+        .expect("req_legacy_q");
+    let resp_legacy_q = app
+        .clone()
+        .oneshot(req_legacy_q)
+        .await
+        .expect("resp_legacy_q");
+    assert_eq!(resp_legacy_q.status(), StatusCode::UNAUTHORIZED);
+
+    // 2b. Émission d'un ticket SSE éphémère à usage unique via POST /events/ticket -> 200 + connected
+    let req_ticket = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/projects/trimtab/events/ticket")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("req_ticket");
+    let resp_ticket = app.clone().oneshot(req_ticket).await.expect("resp_ticket");
+    assert_eq!(resp_ticket.status(), StatusCode::OK);
+    let ticket_bytes = resp_ticket
+        .into_body()
+        .collect()
+        .await
+        .expect("ticket body")
+        .to_bytes();
+    let ticket_json: Value = serde_json::from_slice(&ticket_bytes).expect("ticket json");
+    let ticket = ticket_json["ticket"].as_str().expect("ticket str");
+
+    let req_q = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/v1/projects/trimtab/events?ticket={ticket}"))
         .body(Body::empty())
         .expect("req_q");
     let resp_q = app.clone().oneshot(req_q).await.expect("resp_q");
@@ -314,6 +344,15 @@ async fn sse_enforces_oidc_bearer_and_query_access_token() {
     let mut body_q = resp_q.into_body();
     let chunk_q = next_sse_chunk(&mut body_q).await;
     assert!(chunk_q.contains("event: connected"), "chunk_q={chunk_q}");
+
+    // 2c. Rejeu du même ticket -> 401 (usage unique)
+    let req_replay = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/v1/projects/trimtab/events?ticket={ticket}"))
+        .body(Body::empty())
+        .expect("req_replay");
+    let resp_replay = app.clone().oneshot(req_replay).await.expect("resp_replay");
+    assert_eq!(resp_replay.status(), StatusCode::UNAUTHORIZED);
 
     // 3. Avec en-tête `Authorization: Bearer` -> 200
     let req_h = Request::builder()

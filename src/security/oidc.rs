@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jsonwebtoken::jwk::{Jwk, JwkSet};
+use jsonwebtoken::jwk::{Jwk, JwkSet, KeyAlgorithm, PublicKeyUse};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use reqwest::Client;
+use reqwest::{redirect::Policy, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::security::{ActorRole, OidcConfig};
 
@@ -31,6 +31,8 @@ pub struct VerifiedOidcIdentity {
     pub role: ActorRole,
     pub session_id: Option<String>,
     pub subject: Option<String>,
+    /// Horodatage d'expiration Unix (`exp`, secondes) issu du JWT vérifié.
+    pub expires_at: Option<u64>,
     /// Groupes et rôles déclarés par le fournisseur (claim `groups_claim` + `role_claim`, V1.8.1).
     pub groups: Vec<String>,
 }
@@ -89,6 +91,7 @@ pub struct OidcVerifier {
     config: Arc<OidcConfig>,
     http: Client,
     cache: Arc<RwLock<JwksCacheState>>,
+    refresh_lock: Arc<Mutex<()>>,
     ttl: Duration,
     refresh_cooldown: Duration,
 }
@@ -97,12 +100,14 @@ impl OidcVerifier {
     pub fn new(config: OidcConfig) -> Result<Self, OidcError> {
         let http = Client::builder()
             .timeout(HTTP_TIMEOUT)
+            .redirect(Policy::none())
             .build()
             .map_err(|e| OidcError::Http(e.to_string()))?;
         Ok(Self {
             config: Arc::new(config),
             http,
             cache: Arc::new(RwLock::new(JwksCacheState::default())),
+            refresh_lock: Arc::new(Mutex::new(())),
             ttl: DEFAULT_JWKS_TTL,
             refresh_cooldown: DEFAULT_REFRESH_COOLDOWN,
         })
@@ -168,7 +173,7 @@ impl OidcVerifier {
             return Err(OidcError::UnsupportedAlgorithm);
         }
 
-        let jwk = self.resolve_jwk(header.kid.as_deref()).await?;
+        let jwk = self.resolve_jwk(header.kid.as_deref(), header.alg).await?;
         let decoding_key =
             DecodingKey::from_jwk(&jwk).map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
 
@@ -186,13 +191,20 @@ impl OidcVerifier {
         {
             validation.set_issuer(&[issuer]);
         }
-        if let Some(audience) = self
+        let expected_audience = self
             .config
             .audience
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
+            .or_else(|| {
+                self.config
+                    .client_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(audience) = expected_audience {
             validation.set_audience(&[audience]);
         } else {
             validation.validate_aud = false;
@@ -307,50 +319,48 @@ impl OidcVerifier {
         extract_preferred_actor(&profile, Some(expected_subject))
     }
 
-    async fn resolve_jwk(&self, kid: Option<&str>) -> Result<Jwk, OidcError> {
+    async fn resolve_jwk(&self, kid: Option<&str>, alg: Algorithm) -> Result<Jwk, OidcError> {
         // 1. Lecture rapide depuis le cache si encore frais.
         {
             let guard = self.cache.read().await;
             if let (Some(jwks), Some(fetched_at)) = (&guard.jwks, guard.fetched_at) {
                 if fetched_at.elapsed() < self.ttl {
-                    if let Some(jwk) = find_matching_jwk(jwks, kid) {
+                    if let Some(jwk) = find_matching_jwk(jwks, kid, alg) {
                         return Ok(jwk);
                     }
                 }
             }
         }
 
-        // 2. Rafraîchissement réseau protégé par cooldown anti-flood sur `kid` forgé.
+        // 2. Rafraîchissement réseau protégé par cooldown anti-flood sur `kid` forgé,
+        //    sans conserver le verrou RwLock en écriture pendant l'I/O réseau.
         let refreshed = self.refresh_jwks_if_allowed().await?;
-        find_matching_jwk(&refreshed, kid).ok_or(OidcError::KeyNotFound)
+        find_matching_jwk(&refreshed, kid, alg).ok_or(OidcError::KeyNotFound)
     }
 
     async fn refresh_jwks_if_allowed(&self) -> Result<JwkSet, OidcError> {
-        let mut guard = self.cache.write().await;
+        let _refresh_guard = self.refresh_lock.lock().await;
 
-        let cache_fresh = guard.fetched_at.is_some_and(|ts| ts.elapsed() < self.ttl);
-        let in_cooldown = guard
-            .last_refresh_attempt
-            .is_some_and(|ts| ts.elapsed() < self.refresh_cooldown);
+        let cached_url = {
+            let mut guard = self.cache.write().await;
+            let cache_fresh = guard.fetched_at.is_some_and(|ts| ts.elapsed() < self.ttl);
+            let in_cooldown = guard
+                .last_refresh_attempt
+                .is_some_and(|ts| ts.elapsed() < self.refresh_cooldown);
 
-        if cache_fresh && in_cooldown {
-            if let Some(jwks) = &guard.jwks {
-                return Ok(jwks.clone());
-            }
-        }
-
-        guard.last_refresh_attempt = Some(Instant::now());
-
-        let jwks_url = match &guard.resolved_jwks_url {
-            Some(url) => url.clone(),
-            None => {
-                let (url, maybe_ep) = self.discover_jwks_url().await?;
-                guard.resolved_jwks_url = Some(url.clone());
-                if guard.public_endpoints.is_none() {
-                    guard.public_endpoints = maybe_ep;
+            if cache_fresh && in_cooldown {
+                if let Some(jwks) = &guard.jwks {
+                    return Ok(jwks.clone());
                 }
-                url
             }
+
+            guard.last_refresh_attempt = Some(Instant::now());
+            guard.resolved_jwks_url.clone()
+        };
+
+        let (jwks_url, discovered_endpoints) = match cached_url {
+            Some(url) => (url, None),
+            None => self.discover_jwks_url().await?,
         };
 
         let resp = self
@@ -370,6 +380,14 @@ impl OidcVerifier {
             .json()
             .await
             .map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
+
+        let mut guard = self.cache.write().await;
+        if guard.resolved_jwks_url.is_none() {
+            guard.resolved_jwks_url = Some(jwks_url);
+        }
+        if guard.public_endpoints.is_none() && discovered_endpoints.is_some() {
+            guard.public_endpoints = discovered_endpoints;
+        }
         guard.jwks = Some(jwks.clone());
         guard.fetched_at = Some(Instant::now());
         Ok(jwks)
@@ -431,10 +449,49 @@ impl OidcVerifier {
                 resp.status().as_u16()
             )));
         }
-        resp.json::<OidcDiscoveryDoc>()
+        let doc = resp
+            .json::<OidcDiscoveryDoc>()
             .await
-            .map_err(|e| OidcError::InvalidJwks(e.to_string()))
+            .map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
+        // OIDC Discovery §4.3 : si `issuer` est présent dans le document, il doit correspondre
+        // à l'émetteur configuré.
+        if let Some(doc_issuer) = doc
+            .issuer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if doc_issuer.trim_end_matches('/') != issuer.trim_end_matches('/') {
+                return Err(OidcError::InvalidJwks(format!(
+                    "issuer découvert '{doc_issuer}' divergent de '{issuer}'"
+                )));
+            }
+        }
+        let allow_http = issuer.to_ascii_lowercase().starts_with("http://");
+        validate_oidc_endpoint_url(&doc.jwks_uri, allow_http, "jwks_uri")?;
+        if let Some(ui) = doc
+            .userinfo_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validate_oidc_endpoint_url(ui, allow_http, "userinfo_endpoint")?;
+        }
+        Ok(doc)
     }
+}
+
+fn validate_oidc_endpoint_url(raw: &str, allow_http: bool, field: &str) -> Result<(), OidcError> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let valid_scheme =
+        lower.starts_with("https://") || (allow_http && lower.starts_with("http://"));
+    if !valid_scheme || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(OidcError::InvalidJwks(format!(
+            "URL '{field}' non autorisée dans openid-configuration"
+        )));
+    }
+    Ok(())
 }
 
 fn clean_opt(value: Option<String>) -> Option<String> {
@@ -445,6 +502,8 @@ fn clean_opt(value: Option<String>) -> Option<String> {
 
 #[derive(Debug, Deserialize)]
 struct OidcDiscoveryDoc {
+    #[serde(default)]
+    issuer: Option<String>,
     jwks_uri: String,
     #[serde(default)]
     authorization_endpoint: Option<String>,
@@ -471,16 +530,49 @@ fn is_allowed_asymmetric_alg(alg: Algorithm) -> bool {
     )
 }
 
-fn find_matching_jwk(jwks: &JwkSet, kid: Option<&str>) -> Option<Jwk> {
+fn jwk_matches_signing_alg(jwk: &Jwk, alg: Algorithm) -> bool {
+    if let Some(use_) = &jwk.common.public_key_use {
+        if *use_ != PublicKeyUse::Signature {
+            return false;
+        }
+    }
+    if let Some(key_alg) = jwk.common.key_algorithm {
+        let expected = match alg {
+            Algorithm::RS256 => KeyAlgorithm::RS256,
+            Algorithm::RS384 => KeyAlgorithm::RS384,
+            Algorithm::RS512 => KeyAlgorithm::RS512,
+            Algorithm::PS256 => KeyAlgorithm::PS256,
+            Algorithm::PS384 => KeyAlgorithm::PS384,
+            Algorithm::PS512 => KeyAlgorithm::PS512,
+            Algorithm::ES256 => KeyAlgorithm::ES256,
+            Algorithm::ES384 => KeyAlgorithm::ES384,
+            Algorithm::EdDSA => KeyAlgorithm::EdDSA,
+            _ => return false,
+        };
+        if key_alg != expected {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_matching_jwk(jwks: &JwkSet, kid: Option<&str>, alg: Algorithm) -> Option<Jwk> {
     if let Some(expected_kid) = kid {
         return jwks
             .keys
             .iter()
-            .find(|k| k.common.key_id.as_deref() == Some(expected_kid))
+            .find(|k| {
+                k.common.key_id.as_deref() == Some(expected_kid) && jwk_matches_signing_alg(k, alg)
+            })
             .cloned();
     }
-    if jwks.keys.len() == 1 {
-        return jwks.keys.first().cloned();
+    let eligible: Vec<&Jwk> = jwks
+        .keys
+        .iter()
+        .filter(|k| jwk_matches_signing_alg(k, alg))
+        .collect();
+    if eligible.len() == 1 {
+        return eligible.first().copied().cloned();
     }
     None
 }
@@ -493,12 +585,14 @@ fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedO
         .unwrap_or_else(|| "oidc-user".to_string());
     let groups = extract_groups_from_claims(claims, config);
     let session_id = claim_non_empty_str(claims, "sid");
+    let expires_at = claims.get("exp").and_then(Value::as_u64);
 
     VerifiedOidcIdentity {
         actor,
         role,
         session_id,
         subject,
+        expires_at,
         groups,
     }
 }

@@ -136,13 +136,26 @@ pub async fn index_vault(
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
     let opts = body.map(|Json(b)| b).unwrap_or_default();
+    if opts
+        .vault_dir
+        .as_deref()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "le champ 'vault_dir' arbitraire est désactivé sur l'API HTTP (D010) : déclarez vos vaults dans pack.yaml et utilisez 'vault_id' ou 'all: true'"
+            })),
+        ));
+    }
     let report = state
         .memory
         .index_vault_target(
             &actor,
             &project_id,
             opts.vault_id.as_deref(),
-            opts.vault_dir.as_deref(),
+            None,
             opts.all,
         )
         .await

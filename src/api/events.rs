@@ -5,11 +5,13 @@
 //!   compatible mode local et OIDC (en-tête `Authorization: Bearer` ou query `?access_token=`).
 //! - Zéro polling serveur, zéro dépendance lourde, zéro `unsafe`.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -32,6 +34,87 @@ const CLIENT_CHANNEL_CAPACITY: usize = 64;
 
 /// Heartbeat SSE anti-timeout reverse-proxy (Traefik, Nginx, Dokploy).
 const SSE_KEEP_ALIVE_SECS: u64 = 25;
+
+/// Durée de vie maximale d'un ticket SSE à usage unique (anti-fuite JWT en URL, CWE-598).
+const SSE_TICKET_TTL: Duration = Duration::from_secs(30);
+
+/// Nombre maximal de tickets SSE en attente en mémoire (EROM / D015).
+const MAX_SSE_TICKETS: usize = 256;
+
+/// Durée maximale par défaut d'un flux SSE OIDC lorsque `exp` n'est pas connu.
+const DEFAULT_OIDC_SSE_MAX_LIFETIME: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Clone)]
+struct SseTicket {
+    project_id: String,
+    issued_at: Instant,
+    stream_deadline: Option<Instant>,
+}
+
+/// Magasin en mémoire de tickets SSE éphémères à usage unique (256 bits CSPRNG).
+#[derive(Clone, Default)]
+pub struct SseTicketStore {
+    inner: Arc<Mutex<HashMap<String, SseTicket>>>,
+}
+
+impl SseTicketStore {
+    pub fn issue(
+        &self,
+        project_id: &str,
+        stream_deadline: Option<Instant>,
+    ) -> Result<String, ApiErrorResponse> {
+        let mut raw = [0u8; 32];
+        getrandom::fill(&mut raw).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "internal_error",
+                    "message": "échec de génération aléatoire du ticket SSE"
+                })),
+            )
+        })?;
+        let token = hex::encode(raw);
+        let now = Instant::now();
+        let mut guard = self.inner.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "internal_error",
+                    "message": "verrou de tickets SSE indisponible"
+                })),
+            )
+        })?;
+        guard.retain(|_, t| t.issued_at.elapsed() < SSE_TICKET_TTL);
+        if guard.len() >= MAX_SSE_TICKETS {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, t)| t.issued_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(
+            token.clone(),
+            SseTicket {
+                project_id: project_id.to_string(),
+                issued_at: now,
+                stream_deadline,
+            },
+        );
+        Ok(token)
+    }
+
+    fn consume(&self, ticket: &str, project_id: &str) -> Option<Option<Instant>> {
+        let mut guard = self.inner.lock().ok()?;
+        guard.retain(|_, t| t.issued_at.elapsed() < SSE_TICKET_TTL);
+        let entry = guard.remove(ticket)?;
+        if entry.project_id != project_id || entry.issued_at.elapsed() >= SSE_TICKET_TTL {
+            return None;
+        }
+        Some(entry.stream_deadline)
+    }
+}
 
 static EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -86,6 +169,8 @@ impl LiveEvent {
 #[derive(Debug, Default, Deserialize)]
 pub struct SseEventsQuery {
     #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
     pub access_token: Option<String>,
     #[serde(default)]
     pub token: Option<String>,
@@ -103,6 +188,60 @@ impl Stream for MpscSseStream {
     }
 }
 
+/// `POST /v1/projects/{project_id}/events/ticket` : délivre un ticket SSE éphémère à usage unique
+/// (30 s) afin d'ouvrir `EventSource` sans jamais exposer le JWT OIDC dans l'URL (CWE-598).
+pub async fn issue_sse_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    if state.packs.get(&project_id).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    }
+    let stream_deadline = if state.oidc.is_enabled() {
+        Some(resolve_oidc_stream_deadline(&headers, &state.oidc).await)
+    } else {
+        None
+    };
+    let ticket = state.sse_tickets.issue(&project_id, stream_deadline)?;
+    Ok(Json(json!({
+        "ticket": ticket,
+        "expires_in_seconds": SSE_TICKET_TTL.as_secs(),
+        "project_id": project_id
+    })))
+}
+
+async fn resolve_oidc_stream_deadline(
+    headers: &HeaderMap,
+    verifier: &crate::security::OidcVerifier,
+) -> Instant {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.trim().split_once(char::is_whitespace))
+        .map(|(_, t)| t.trim())
+        .filter(|t| !t.is_empty());
+    if let Some(tok) = token {
+        if let Ok(id) = verifier.verify_bearer_token(tok).await {
+            if let Some(exp) = id.expires_at {
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let remaining = exp.saturating_sub(now_secs).clamp(5, 86_400);
+                return Instant::now() + Duration::from_secs(remaining);
+            }
+        }
+    }
+    Instant::now() + DEFAULT_OIDC_SSE_MAX_LIFETIME
+}
+
 /// `GET /v1/projects/{project_id}/events` : flux SSE temps réel scopé par projet (`*` inclus).
 pub async fn project_events(
     State(state): State<AppState>,
@@ -110,10 +249,53 @@ pub async fn project_events(
     Path(project_id): Path<String>,
     Query(query): Query<SseEventsQuery>,
 ) -> Result<impl IntoResponse, ApiErrorResponse> {
-    // Authentification compatible OIDC (en-tête Bearer ou ?access_token= pour EventSource navigateur)
-    // et mode local (sans OIDC).
-    let effective_headers = build_sse_auth_headers(&headers, state.oidc.is_enabled(), &query)?;
-    let _actor = extract_actor(&effective_headers, &state.oidc).await?;
+    if state.oidc.is_enabled()
+        && (query
+            .access_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            || query
+                .token
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()))
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "unauthorized",
+                "message": "jeton OIDC en paramètre d'URL interdit (CWE-598) : utilisez un ticket SSE éphémère (POST /events/ticket) ou l'en-tête Authorization: Bearer"
+            })),
+        ));
+    }
+
+    let stream_deadline = if let Some(ticket) = query
+        .ticket
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state
+            .sse_tickets
+            .consume(ticket, &project_id)
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": "unauthorized",
+                        "message": "ticket SSE invalide, expiré ou déjà consommé"
+                    })),
+                )
+            })?
+    } else {
+        let _actor = extract_actor(&headers, &state.oidc).await?;
+        if state.oidc.is_enabled() {
+            Some(resolve_oidc_stream_deadline(&headers, &state.oidc).await)
+        } else {
+            None
+        }
+    };
 
     if state.packs.get(&project_id).is_none() {
         return Err((
@@ -146,9 +328,18 @@ pub async fn project_events(
             return;
         }
 
+        let expiry_sleep = async {
+            match stream_deadline {
+                Some(dl) => tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(expiry_sleep);
+
         loop {
             tokio::select! {
                 () = tx.closed() => break,
+                () = &mut expiry_sleep => break,
                 recv = bus_rx.recv() => {
                     match recv {
                         Ok(ev) => {
@@ -199,48 +390,4 @@ pub async fn project_events(
     resp_headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
 
     Ok((resp_headers, sse))
-}
-
-fn build_sse_auth_headers(
-    headers: &HeaderMap,
-    oidc_enabled: bool,
-    query: &SseEventsQuery,
-) -> Result<HeaderMap, ApiErrorResponse> {
-    if !oidc_enabled || headers.contains_key(header::AUTHORIZATION) {
-        return Ok(headers.clone());
-    }
-    let candidate = query
-        .access_token
-        .as_deref()
-        .or(query.token.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let Some(token) = candidate else {
-        return Ok(headers.clone());
-    };
-
-    if token.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": "unauthorized",
-                "message": "jeton OIDC SSE malformé"
-            })),
-        ));
-    }
-
-    let mut merged = headers.clone();
-    let bearer = format!("Bearer {token}");
-    let val = HeaderValue::from_str(&bearer).map_err(|_| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": "unauthorized",
-                "message": "en-tête Bearer OIDC SSE invalide"
-            })),
-        )
-    })?;
-    merged.insert(header::AUTHORIZATION, val);
-    Ok(merged)
 }
