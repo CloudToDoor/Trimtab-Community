@@ -311,6 +311,9 @@ pub async fn create_task(
     Json(body): Json<CreateTaskBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
+    if let Err(denial) = state.fleet.check_task_profile(body.profile.as_str()) {
+        return Err(crate::api::system_handlers::fleet_denial_response(denial));
+    }
     let task = state
         .engine
         .create_task(
@@ -373,6 +376,7 @@ pub async fn get_task_context(
         )
         .await;
     state.reporting.inject_obligations(&mut packet);
+    state.fleet.inject_mandatory_rules(&mut packet);
     if q.include_advisor {
         let report = if packet.task.state == TaskState::Suspendue
             || packet.task.state == TaskState::EnAttenteUtilisateur

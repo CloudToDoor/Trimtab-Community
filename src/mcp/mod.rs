@@ -56,6 +56,10 @@ pub async fn handle_mcp_http(
                     combined.push_str("\n\n");
                     combined.push_str(&report_text);
                 }
+                if let Some(fleet_text) = state.fleet.mcp_instructions() {
+                    combined.push_str("\n\n");
+                    combined.push_str(&fleet_text);
+                }
                 obj.insert("instructions".to_string(), json!(combined));
             }
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -64,7 +68,7 @@ pub async fn handle_mcp_http(
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "tools": tools_catalog() }
+            "result": { "tools": state.fleet.filter_mcp_catalog(tools_catalog()) }
         }),
         "tools/call" => dispatch_tool_call(&state, &actor, id, &req.params).await,
         _ => json!({
@@ -86,6 +90,19 @@ async fn dispatch_tool_call(
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return rpc_error(id, -32602, "champ 'name' manquant dans tools/call");
     };
+    if let Err(denial) = state
+        .fleet
+        .check_mcp_tool(name, is_mcp_tool_read_only(name))
+    {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "isError": true,
+                "content": [{ "type": "text", "text": format!("{}: {}", denial.code, denial.message) }]
+            }
+        });
+    }
     let args = params
         .get("arguments")
         .cloned()
@@ -109,6 +126,20 @@ async fn dispatch_tool_call(
             }
         }),
     }
+}
+
+/// Lit `annotations.readOnlyHint` depuis le catalogue MCP canonique (zéro dérive possible).
+fn is_mcp_tool_read_only(tool_name: &str) -> bool {
+    tools_catalog()
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(tool_name))
+        })
+        .and_then(|t| t.get("annotations"))
+        .and_then(|a| a.get("readOnlyHint"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 async fn execute_tool(
@@ -186,6 +217,7 @@ async fn execute_tool(
                 .enrich_task_context_with(&mut packet, opts)
                 .await;
             state.reporting.inject_obligations(&mut packet);
+            state.fleet.inject_mandatory_rules(&mut packet);
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
@@ -673,6 +705,9 @@ fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Res
     let profile = opt_str(args, "profile")
         .and_then(RigourProfile::from_str_slug)
         .unwrap_or(RigourProfile::Standard);
+    if let Err(denial) = state.fleet.check_task_profile(profile.as_str()) {
+        return Err(format!("{}: {}", denial.code, denial.message));
+    }
     let task = state
         .engine
         .create_task(

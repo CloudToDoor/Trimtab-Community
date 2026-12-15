@@ -1,6 +1,6 @@
-# RFC-0002 — Contrôle de flotte Zero-Trust pour instances Trimtab standalone (« Trimtab Master » / `Trimtab Bridge`)
+# RFC-0002 — `Trimtab Bridge` : contrôle de flotte Zero-Trust pour instances Trimtab standalone
 
-- **Statut** : Proposition d'architecture (prête pour implémentation en lots M1–M3 ; suivi : `trimtab-I-0010`)
+- **Statut** : **Validée (D024, D025)** — **Lot M1 livré en `v1.15.0`** (`crates/trimtab-fleet-proto`, `src/fleet/`, `PolicyEnforcer`) ; Lot M2 prêt dans un dépôt dédié (`trimtab-bridge`).
 - **Auteur** : Équipe Trimtab / CloudToDoor
 - **Date** : 2026-12-15
 - **Cible** : déploiements entreprise / ESN / flottes de postes consultants exécutant Trimtab en mode standalone.
@@ -121,14 +121,14 @@ Le JSON canonique est enveloppé avec `{ "payload_b64": "...", "key_id": "k1", "
 
 | Lot | Périmètre | Livrables clés |
 |---|---|---|
-| **Lot M1 — Protocole & `PolicyEnforcer`** | Workspace `crates/trimtab-fleet-proto` + intégration dans `trimtab` | Types signés Ed25519, middleware HTTP/MCP `PolicyEnforcer` (`endpoints.allow/deny`, `deny_mcp_tools`), fusion *policy-wins* dans `PackStore` + confinement `allowed_workspace_roots`, intégration `LicenseVerification::Signed`, CLI `trimtab enroll` & `trimtab fleet status`. |
-| **Lot M2 — Serveur Control Plane** | Nouveau crate `crates/trimtab-bridge` (nom définitif à arbitrer) | Serveur Rust léger (Axum + SQLite/Postgres), émission de jetons d'enrôlement 1-shot, groupes & éditeur de politiques, signature Ed25519 + rotation de clés, révocation instantanée, console Web Apple HIG (0 CDN), image Docker & chart Helm dédiés. |
+| **Lot M1 — Protocole & `PolicyEnforcer` (livré `v1.15.0`)** | Workspace `crates/trimtab-fleet-proto` + `src/fleet/` dans `trimtab` | Types signés Ed25519, middleware HTTP/MCP `PolicyEnforcer` (`endpoints.allow/deny`, `deny_mcp_tools`), règles obligatoires + `min_rigour_profile` + confinement `allowed_*_roots`, `SignedBundleLicenseProvider` (`LicenseVerification::Signed`), `GET /v1/system/fleet`, CLI `trimtab enroll` & `trimtab fleet {status,keygen,sign-bundle,verify-bundle}`. |
+| **Lot M2 — Serveur `Trimtab Bridge` (dépôt dédié, D025)** | Dépôt séparé consommant `trimtab-fleet-proto` | Serveur Rust léger (Axum + SQLite/Postgres), émission de jetons d'enrôlement 1-shot, groupes & éditeur de politiques, signature Ed25519 + rotation de clés, révocation instantanée, console Web Apple HIG (0 CDN), image Docker & chart Helm dédiés. |
 | **Lot M3 — Expérience poste & flotte** | `crates/trimtab-sync` + observabilité | Assistant d'enrôlement 1-clic dans `trimtab-sync`, badge de conformité dans la barre d'état, métriques Prometheus flotte (`trimtab_fleet_instances_total`, `trimtab_fleet_policy_drift_total`), alertes de version obsolète (couplées à `GET /v1/system/update-check`). |
 
 ---
 
-## 6. Questions ouvertes pour validation avant démarrage du Lot M1
+## 6. Arbitrages validés (D024, D025)
 
-1. **Nom définitif du service** : `Trimtab Bridge` ou `Trimtab Fleet` (ou autre préférence) ?
-2. **Comportement à expiration du bail hors ligne** (`offline_grace_mode`) : passage en `read_only` (recommandé pour ne pas bloquer un consultant en avion) ou verrouillage complet `locked` ?
-3. **Hébergement du code** : crate dans le même workspace `ThibautChoppy/Trimtab` (comme `crates/trimtab-sync`, avec image Docker dédiée) ou dépôt séparé ?
+1. **Nom officiel (D024)** : **`Trimtab Bridge`**.
+2. **Mode d'expiration du bail hors ligne (D025, `1=A`)** : **`read_only`** par défaut (`OfflineGraceMode::ReadOnly`), avec support de **`locked`** lorsque la politique signée de l'organisation l'impose.
+3. **Hébergement du serveur Control Plane (D025, `2=B`)** : **dépôt GitHub dédié** pour le serveur `Trimtab Bridge` (Lot M2), consommant le crate autonome `crates/trimtab-fleet-proto` (zéro dépendance interne à `trimtab`).
