@@ -8,7 +8,6 @@
 //!   éphémère exclusivement par variable d'environnement enfant (`TRIMTAB_ENROLL_TOKEN`, jamais
 //!   dans `config.yaml`, jamais dans argv/ps, jamais via shell).
 
-use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -455,10 +454,7 @@ pub fn resolve_trimtab_binary(custom: Option<&str>) -> Result<String, String> {
         return Ok(raw.to_string());
     }
     validate_local_abs_path(raw, "trimtab_bin", "bridge-enroll").map_err(|e| e.to_string())?;
-    let base = Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     if !base.eq_ignore_ascii_case("trimtab") && !base.eq_ignore_ascii_case("trimtab.exe") {
         return Err(
             "sécurité : seul le binaire officiel `trimtab` (ou `trimtab.exe`) peut être lancé"
@@ -560,6 +556,8 @@ mod tests {
         assert!(resolve_trimtab_binary(Some("trimtab")).is_ok());
         assert!(resolve_trimtab_binary(Some("trimtab.exe")).is_ok());
         assert!(resolve_trimtab_binary(Some("C:\\Program Files\\Trimtab\\trimtab.exe")).is_ok());
+        #[cfg(unix)]
+        assert!(resolve_trimtab_binary(Some("/usr/local/bin/trimtab")).is_ok());
         assert!(resolve_trimtab_binary(Some("powershell.exe")).is_err());
         assert!(resolve_trimtab_binary(Some("/bin/sh")).is_err());
     }
