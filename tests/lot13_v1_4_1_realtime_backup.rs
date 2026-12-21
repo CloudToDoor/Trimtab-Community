@@ -998,3 +998,59 @@ async fn full_backup_and_restore_cycle_proves_100_percent_integrity() {
     assert!(!app_js.contains("cdn.jsdelivr.net"));
     assert!(!app_js.contains("unpkg.com"));
 }
+
+#[test]
+fn sse_ui_ticket_call_and_reconnect_timer_regression() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let app_js =
+        std::fs::read_to_string(root.join("src/ui/app.js")).expect("lecture src/ui/app.js");
+
+    // 1. Appel POST correct vers /events/ticket (signature api(path, opts = {}))
+    assert!(
+        app_js.contains("api(`/v1/projects/${p}/events/ticket`, { method: \"POST\" })"),
+        "connectLiveEvents() doit appeler api(`/v1/projects/${{p}}/events/ticket`, {{ method: \"POST\" }})"
+    );
+
+    // 2. Aucun appel inversé api("METHOD", ...) dans l'ensemble de l'UI (serveur + trimtab-sync)
+    for rel in [
+        "src/ui/app.js",
+        "src/ui/experience.js",
+        "src/ui/graph_explorer.js",
+        "src/ui/vector_map.js",
+        "crates/trimtab-sync/src/ui/app.js",
+    ] {
+        let content = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("lecture {rel} impossible : {e}"));
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            for quote in ['"', '\'', '`'] {
+                let bad_pattern = format!("api({quote}{method}{quote},");
+                assert!(
+                    !content.contains(&bad_pattern),
+                    "appel api() avec arguments inversés détecté dans {rel} : {bad_pattern}"
+                );
+            }
+        }
+    }
+
+    // 3. Unification du timer de reconnexion SSE sur state.sseReconnectTimer (plus de sseRetryTimer)
+    assert!(
+        !app_js.contains("sseRetryTimer"),
+        "state.sseRetryTimer ne doit plus exister dans src/ui/app.js (unifié sur state.sseReconnectTimer)"
+    );
+    let connect_start = app_js
+        .find("async function connectLiveEvents()")
+        .expect("connectLiveEvents présent");
+    let connect_end = app_js[connect_start..]
+        .find("async function loadProjects(")
+        .map(|offset| connect_start + offset)
+        .unwrap_or(app_js.len());
+    let connect_body = &app_js[connect_start..connect_end];
+    assert!(
+        connect_body.contains("clearTimeout(state.sseReconnectTimer)"),
+        "connectLiveEvents() doit annuler state.sseReconnectTimer avant de replanifier"
+    );
+    assert!(
+        connect_body.matches("state.sseReconnectTimer = setTimeout(").count() >= 2,
+        "connectLiveEvents() doit utiliser state.sseReconnectTimer pour l'échec de ticket et l'erreur SSE"
+    );
+}

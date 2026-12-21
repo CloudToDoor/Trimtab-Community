@@ -171,6 +171,7 @@ fn oidc_error_to_response(err: OidcError) -> ApiErrorResponse {
         }
         OidcError::UnsupportedAlgorithm => (StatusCode::UNAUTHORIZED, "oidc_unsupported_algorithm"),
         OidcError::KeyNotFound => (StatusCode::UNAUTHORIZED, "oidc_key_not_found"),
+        OidcError::MissingRole => (StatusCode::FORBIDDEN, "oidc_role_required"),
         _ => (StatusCode::UNAUTHORIZED, "oidc_invalid_token"),
     };
     (

@@ -1174,15 +1174,10 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     let human = token(&key, &issuer, "bob", &["human"], &["equipe"]);
     let agent = token(&key, &issuer, "bot-a", &["agent"], &[]);
     let other_agent = token(&key, &issuer, "bot-b", &["agent"], &[]);
-    // Élévations tentées : agent déclaré administrateur, et jeton portant les deux rôles.
+    // Élévations tentées : agent ou viewer déclaré administrateur, et jeton sans rôle (fail-closed).
     let agent_in_admin_group = token(&key, &issuer, "bot-c", &["agent"], &["administrateur"]);
-    let both_roles = token(
-        &key,
-        &issuer,
-        "bot-d",
-        &["human", "agent", "administrateur"],
-        &["administrateur"],
-    );
+    let viewer_in_admin_group = token(&key, &issuer, "bot-d", &["viewer"], &["administrateur"]);
+    let no_role_in_admin_group = token(&key, &issuer, "bot-e", &[], &["administrateur"]);
     let rogue_key = generate_ed25519_key();
     let forged = token(
         &rogue_key,
@@ -1265,7 +1260,12 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(as_admin["viewer"]["is_admin"], true);
     assert_eq!(as_admin["auth_mode"], "oidc");
-    for token in [&human, &agent, &agent_in_admin_group, &both_roles] {
+    for token in [
+        &human,
+        &agent,
+        &agent_in_admin_group,
+        &viewer_in_admin_group,
+    ] {
         let (_, overview) = send(
             &app,
             Method::GET,
@@ -1276,10 +1276,24 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
         .await;
         assert_eq!(overview["viewer"]["is_admin"], false, "{overview}");
     }
+    let (st_no_role, _) = send(
+        &app,
+        Method::GET,
+        "/v1/system/licence",
+        Caller::Bearer(&no_role_in_admin_group),
+        None,
+    )
+    .await;
+    assert_eq!(st_no_role, StatusCode::FORBIDDEN);
 
-    // Conditions d'usage : un humain, même hors groupe administrateur ; jamais un agent.
+    // Conditions d'usage : un humain, même hors groupe administrateur ; jamais un agent ni un viewer.
     let terms = json!({ "terms_version": as_admin["onboarding"]["terms_version"] });
-    for token in [&agent, &agent_in_admin_group, &both_roles] {
+    for token in [
+        &agent,
+        &agent_in_admin_group,
+        &viewer_in_admin_group,
+        &no_role_in_admin_group,
+    ] {
         let (st, _) = send(
             &app,
             Method::POST,
@@ -1302,7 +1316,13 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     assert_eq!(accepted["accepted_by"], "bob");
 
     // Activation du rapport en édition commerciale : groupe administrateur uniquement.
-    for token in [&human, &agent, &agent_in_admin_group, &both_roles] {
+    for token in [
+        &human,
+        &agent,
+        &agent_in_admin_group,
+        &viewer_in_admin_group,
+        &no_role_in_admin_group,
+    ] {
         let (st, refused) = send(
             &app,
             Method::PUT,

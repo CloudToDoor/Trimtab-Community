@@ -20,7 +20,8 @@ const DEFAULT_REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const USERINFO_HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const USERINFO_CACHE_TTL: Duration = Duration::from_secs(600);
-const USERINFO_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+const USERINFO_ROLE_CACHE_TTL: Duration = Duration::from_secs(30);
+const USERINFO_NEGATIVE_TTL: Duration = Duration::from_secs(30);
 const MAX_USERINFO_CACHE_ENTRIES: usize = 64;
 const JWT_LEEWAY_SECS: u64 = 30;
 
@@ -57,6 +58,8 @@ pub enum OidcError {
     KeyNotFound,
     #[error("jeton OIDC invalide ou expiré")]
     InvalidToken,
+    #[error("aucun rôle OIDC reconnu (human, agent ou viewer) trouvé pour cette identité")]
+    MissingRole,
 }
 
 /// Points de terminaison publics découverts via `.well-known/openid-configuration`
@@ -72,6 +75,8 @@ pub struct OidcPublicEndpoints {
 #[derive(Debug, Clone)]
 struct CachedUserInfo {
     actor: Option<String>,
+    role: Option<ActorRole>,
+    groups: Vec<String>,
     fetched_at: Instant,
 }
 
@@ -213,58 +218,113 @@ impl OidcVerifier {
         let token_data = decode::<Map<String, Value>>(token, &decoding_key, &validation)
             .map_err(|_| OidcError::InvalidToken)?;
 
-        let mut identity = build_identity(&token_data.claims, &self.config);
-        if !has_readable_actor_claim(&token_data.claims, identity.subject.as_deref()) {
-            if let Some(sub) = identity.subject.as_deref() {
-                if let Some(resolved_actor) = self.resolve_userinfo_actor(sub, token).await {
-                    identity.actor = resolved_actor;
-                }
+        let jwt_role = extract_role_from_claims(&token_data.claims, &self.config);
+        let subject = claim_non_empty_str(&token_data.claims, "sub");
+        let mut actor = extract_preferred_actor(&token_data.claims, subject.as_deref())
+            .or_else(|| subject.clone())
+            .unwrap_or_else(|| "oidc-user".to_string());
+        let mut groups = extract_groups_from_claims(&token_data.claims, &self.config);
+        let session_id = claim_non_empty_str(&token_data.claims, "sid");
+        let expires_at = token_data.claims.get("exp").and_then(Value::as_u64);
+
+        let need_actor = !has_readable_actor_claim(&token_data.claims, subject.as_deref());
+        let need_role = jwt_role.is_none();
+
+        let userinfo = if need_actor || need_role {
+            match subject.as_deref() {
+                Some(sub) => self.resolve_userinfo(sub, token, need_role).await,
+                None if need_role => self.fetch_userinfo_uncached(token).await,
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        if need_actor {
+            if let Some(resolved_actor) = userinfo.as_ref().and_then(|u| u.actor.clone()) {
+                actor = resolved_actor;
             }
         }
 
-        Ok(identity)
+        // Sécurité fail-closed :
+        // - Si le JWT porte déjà un rôle reconnu, `userinfo` ne peut jamais l'élever ni le remplacer.
+        // - Si le JWT est dépourvu de rôle (ex. Machine User `client_credentials` Zitadel),
+        //   on résout en secours via `userinfo_endpoint` (cache borné TTL 30 s) et on refuse en 403
+        //   si aucun rôle reconnu n'est trouvé.
+        let role = match jwt_role {
+            Some(r) => r,
+            None => {
+                if let Some(ui) = userinfo.as_ref() {
+                    for g in &ui.groups {
+                        if !g.is_empty() && !groups.iter().any(|cur| cur.eq_ignore_ascii_case(g)) {
+                            groups.push(g.clone());
+                        }
+                    }
+                }
+                userinfo
+                    .as_ref()
+                    .and_then(|u| u.role)
+                    .ok_or(OidcError::MissingRole)?
+            }
+        };
+
+        Ok(VerifiedOidcIdentity {
+            actor,
+            role,
+            session_id,
+            subject,
+            expires_at,
+            groups,
+        })
     }
 
-    /// Enrichit le nom d'affichage/acteur depuis `userinfo_endpoint` lorsque l'access token JWT
-    /// ne contient pas de claims de profil (ex. Zitadel / OIDC standard où seul `sub` figure dans
-    /// l'access token). Ne modifie jamais le rôle cryptographique extrait du JWT (D010).
-    async fn resolve_userinfo_actor(&self, subject: &str, token: &str) -> Option<String> {
+    /// Interroge `userinfo_endpoint` avec un cache mémoire borné EROM (`MAX_USERINFO_CACHE_ENTRIES`).
+    /// - Lorsque seul le nom d'affichage est manquant (`need_role == false`), TTL 600 s (négatif 30 s).
+    /// - Lorsque les rôles projet sont résolus en secours (`need_role == true`, ex. Machine User
+    ///   `client_credentials`), TTL court de 30 s afin de refléter rapidement toute révocation.
+    async fn resolve_userinfo(
+        &self,
+        subject: &str,
+        token: &str,
+        need_role: bool,
+    ) -> Option<CachedUserInfo> {
         {
             let guard = self.cache.read().await;
             if let Some(entry) = guard.userinfo_cache.get(subject) {
-                let ttl = if entry.actor.is_some() {
+                let ttl = if need_role {
+                    USERINFO_ROLE_CACHE_TTL
+                } else if entry.actor.is_some() {
                     USERINFO_CACHE_TTL
                 } else {
                     USERINFO_NEGATIVE_TTL
                 };
                 if entry.fetched_at.elapsed() < ttl {
-                    return entry.actor.clone();
+                    return Some(entry.clone());
                 }
             }
         }
 
-        let userinfo_url = {
-            let guard = self.cache.read().await;
-            guard
-                .public_endpoints
-                .as_ref()
-                .and_then(|ep| ep.userinfo_endpoint.clone())
-        };
-        let userinfo_url = match userinfo_url {
-            Some(url) => url,
-            None => self.discover_public_endpoints().await.userinfo_endpoint?,
-        };
-
-        let resolved = self
-            .fetch_userinfo_actor(&userinfo_url, subject, token)
+        let userinfo_url = self.resolve_userinfo_endpoint().await?;
+        let fetched = self
+            .fetch_userinfo_profile(&userinfo_url, Some(subject), token)
             .await;
+
+        let entry = match fetched {
+            Some(ui) => ui,
+            None => CachedUserInfo {
+                actor: None,
+                role: None,
+                groups: Vec::new(),
+                fetched_at: Instant::now(),
+            },
+        };
 
         let mut guard = self.cache.write().await;
         if guard.userinfo_cache.len() >= MAX_USERINFO_CACHE_ENTRIES
             && !guard.userinfo_cache.contains_key(subject)
         {
             guard.userinfo_cache.retain(|_, v| {
-                let ttl = if v.actor.is_some() {
+                let ttl = if v.actor.is_some() || v.role.is_some() {
                     USERINFO_CACHE_TTL
                 } else {
                     USERINFO_NEGATIVE_TTL
@@ -282,22 +342,38 @@ impl OidcVerifier {
                 }
             }
         }
-        guard.userinfo_cache.insert(
-            subject.to_string(),
-            CachedUserInfo {
-                actor: resolved.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-        resolved
+        guard
+            .userinfo_cache
+            .insert(subject.to_string(), entry.clone());
+        Some(entry)
     }
 
-    async fn fetch_userinfo_actor(
+    async fn fetch_userinfo_uncached(&self, token: &str) -> Option<CachedUserInfo> {
+        let userinfo_url = self.resolve_userinfo_endpoint().await?;
+        self.fetch_userinfo_profile(&userinfo_url, None, token)
+            .await
+    }
+
+    async fn resolve_userinfo_endpoint(&self) -> Option<String> {
+        let cached = {
+            let guard = self.cache.read().await;
+            guard
+                .public_endpoints
+                .as_ref()
+                .and_then(|ep| ep.userinfo_endpoint.clone())
+        };
+        match cached {
+            Some(url) => Some(url),
+            None => self.discover_public_endpoints().await.userinfo_endpoint,
+        }
+    }
+
+    async fn fetch_userinfo_profile(
         &self,
         userinfo_url: &str,
-        expected_subject: &str,
+        expected_subject: Option<&str>,
         token: &str,
-    ) -> Option<String> {
+    ) -> Option<CachedUserInfo> {
         let resp = self
             .http
             .get(userinfo_url)
@@ -311,12 +387,19 @@ impl OidcVerifier {
         }
         let profile = resp.json::<Map<String, Value>>().await.ok()?;
         // OIDC Core §5.3.4 : vérifier que le `sub` retourné correspond au `sub` du JWT validé.
-        if let Some(resp_sub) = claim_non_empty_str(&profile, "sub") {
-            if resp_sub != expected_subject {
+        if let (Some(expected), Some(resp_sub)) =
+            (expected_subject, claim_non_empty_str(&profile, "sub"))
+        {
+            if resp_sub != expected {
                 return None;
             }
         }
-        extract_preferred_actor(&profile, Some(expected_subject))
+        Some(CachedUserInfo {
+            actor: extract_preferred_actor(&profile, expected_subject),
+            role: extract_role_from_claims(&profile, &self.config),
+            groups: extract_groups_from_claims(&profile, &self.config),
+            fetched_at: Instant::now(),
+        })
     }
 
     async fn resolve_jwk(&self, kid: Option<&str>, alg: Algorithm) -> Result<Jwk, OidcError> {
@@ -577,26 +660,6 @@ fn find_matching_jwk(jwks: &JwkSet, kid: Option<&str>, alg: Algorithm) -> Option
     None
 }
 
-fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedOidcIdentity {
-    let role = extract_role_from_claims(claims, config);
-    let subject = claim_non_empty_str(claims, "sub");
-    let actor = extract_preferred_actor(claims, subject.as_deref())
-        .or_else(|| subject.clone())
-        .unwrap_or_else(|| "oidc-user".to_string());
-    let groups = extract_groups_from_claims(claims, config);
-    let session_id = claim_non_empty_str(claims, "sid");
-    let expires_at = claims.get("exp").and_then(Value::as_u64);
-
-    VerifiedOidcIdentity {
-        actor,
-        role,
-        session_id,
-        subject,
-        expires_at,
-        groups,
-    }
-}
-
 fn has_readable_actor_claim(claims: &Map<String, Value>, subject: Option<&str>) -> bool {
     extract_preferred_actor(claims, subject).is_some_and(|actor| {
         !is_opaque_identifier(&actor)
@@ -684,44 +747,106 @@ fn claim_non_empty_str(claims: &Map<String, Value>, key: &str) -> Option<String>
         .map(str::to_string)
 }
 
-/// Extrait le rôle (`human`, `agent` ou `viewer`) avec moindre privilège strict (D010, D027).
-/// Prend en charge les tableaux JSON (`["human"]`), les chaînes (`"viewer"`),
-/// les chemins imbriqués (`realm_access.roles`) et le format objet Zitadel
-/// (`{"viewer": {"org_id": "domain"}}`).
-pub fn extract_role_from_claims(claims: &Map<String, Value>, config: &OidcConfig) -> ActorRole {
-    let claim_value = lookup_claim_value(claims, &config.role_claim);
-    let Some(val) = claim_value else {
-        return ActorRole::Agent;
-    };
+/// Retourne les valeurs de claims pouvant porter les rôles projet OIDC :
+/// 1. `config.role_claim` (ex. `urn:zitadel:iam:org:project:roles`, `roles`, `realm_access.roles`) ;
+/// 2. `urn:zitadel:iam:org:project:<audience>:roles` (claim qualifié Zitadel pour l'audience attendue) ;
+/// 3. `urn:zitadel:iam:org:projects:roles` (claim multi-projets Zitadel).
+fn collect_role_claim_values<'a>(
+    claims: &'a Map<String, Value>,
+    config: &OidcConfig,
+) -> Vec<&'a Value> {
+    let mut values: Vec<&'a Value> = Vec::new();
+    let role_claim = config.role_claim.trim();
+    if !role_claim.is_empty() {
+        if let Some(val) = lookup_claim_value(claims, role_claim) {
+            values.push(val);
+        }
+    }
 
-    let has_human = value_contains_role(val, &config.human_role_value);
-    let has_agent = value_contains_role(val, &config.agent_role_value);
-    let has_viewer = !config.viewer_role_value.trim().is_empty()
-        && value_contains_role(val, &config.viewer_role_value);
+    let expected_aud = config
+        .audience
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            config
+                .client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(aud) = expected_aud {
+        let qualified = format!("urn:zitadel:iam:org:project:{aud}:roles");
+        if qualified != role_claim {
+            if let Some(val) = claims.get(&qualified) {
+                values.push(val);
+            }
+        }
+    }
 
-    // Moindre privilège strict : `viewer` (lecture seule) l'emporte sur tout autre rôle ;
-    // `human` n'est accordé que si explicitement présent sans `agent` ni `viewer`.
-    if has_viewer {
-        ActorRole::Viewer
-    } else if has_human && !has_agent {
-        ActorRole::Human
+    const ZITADEL_PROJECTS_ROLES: &str = "urn:zitadel:iam:org:projects:roles";
+    if role_claim != ZITADEL_PROJECTS_ROLES {
+        if let Some(val) = claims.get(ZITADEL_PROJECTS_ROLES) {
+            values.push(val);
+        }
+    }
+
+    values
+}
+
+/// Extrait le rôle OIDC (`human`, `agent` ou `viewer`) en mode *fail-closed* strict (D010, D027).
+/// Retourne `None` lorsqu'aucun rôle reconnu n'est présent (jamais de repli implicite sur `agent`).
+/// Précédence lorsque plusieurs rôles coexistent : `human > agent > viewer`.
+/// Prend en charge tableaux JSON (`["human"]`), chaînes (`"viewer"`), chemins imbriqués
+/// (`realm_access.roles`) et formats objet Zitadel (`urn:zitadel:iam:org:project:roles`,
+/// `urn:zitadel:iam:org:project:<audience>:roles`, `urn:zitadel:iam:org:projects:roles`).
+pub fn extract_role_from_claims(
+    claims: &Map<String, Value>,
+    config: &OidcConfig,
+) -> Option<ActorRole> {
+    let values = collect_role_claim_values(claims, config);
+    if values.is_empty() {
+        return None;
+    }
+
+    let human_val = config.human_role_value.trim();
+    let agent_val = config.agent_role_value.trim();
+    let viewer_val = config.viewer_role_value.trim();
+
+    let has_human =
+        !human_val.is_empty() && values.iter().any(|val| value_contains_role(val, human_val));
+    let has_agent =
+        !agent_val.is_empty() && values.iter().any(|val| value_contains_role(val, agent_val));
+    let has_viewer = !viewer_val.is_empty()
+        && values
+            .iter()
+            .any(|val| value_contains_role(val, viewer_val));
+
+    if has_human {
+        Some(ActorRole::Human)
+    } else if has_agent {
+        Some(ActorRole::Agent)
+    } else if has_viewer {
+        Some(ActorRole::Viewer)
     } else {
-        ActorRole::Agent
+        None
     }
 }
 
-/// Collecte les groupes (claim `groups_claim`) et les rôles (claim `role_claim`) en liste
-/// normalisée et dédoublonnée (V1.8.1, groupe `administrateur`). Accepte chaînes, tableaux
-/// et objets Zitadel (`{"administrateur": {...}}`).
+/// Collecte les groupes (claim `groups_claim`) et les rôles (claim `role_claim` + claims Zitadel
+/// qualifiés) en liste normalisée et dédoublonnée (V1.8.1, groupe `administrateur`).
 pub fn extract_groups_from_claims(claims: &Map<String, Value>, config: &OidcConfig) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for path in [config.groups_claim.as_str(), config.role_claim.as_str()] {
-        if path.trim().is_empty() {
-            continue;
+    let mut values: Vec<&Value> = Vec::new();
+    let groups_path = config.groups_claim.trim();
+    if !groups_path.is_empty() {
+        if let Some(value) = lookup_claim_value(claims, groups_path) {
+            values.push(value);
         }
-        let Some(value) = lookup_claim_value(claims, path) else {
-            continue;
-        };
+    }
+    values.extend(collect_role_claim_values(claims, config));
+
+    for value in values {
         let names: Vec<String> = match value {
             Value::String(s) => vec![s.trim().to_string()],
             Value::Array(items) => items
@@ -780,6 +905,7 @@ mod tests {
     #[test]
     fn extracts_roles_for_zitadel_object_array_and_nested_claims() {
         let zitadel_cfg = OidcConfig {
+            audience: Some("proj-42".to_string()),
             role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
             ..OidcConfig::default()
         };
@@ -790,9 +916,10 @@ mod tests {
         });
         assert_eq!(
             extract_role_from_claims(human_claims.as_object().expect("obj"), &zitadel_cfg),
-            ActorRole::Human
+            Some(ActorRole::Human)
         );
 
+        // Précédence explicite : human > agent > viewer
         let dual_claims = json!({
             "urn:zitadel:iam:org:project:roles": {
                 "human": {},
@@ -801,7 +928,7 @@ mod tests {
         });
         assert_eq!(
             extract_role_from_claims(dual_claims.as_object().expect("obj"), &zitadel_cfg),
-            ActorRole::Agent
+            Some(ActorRole::Human)
         );
 
         let keycloak_cfg = OidcConfig {
@@ -813,10 +940,10 @@ mod tests {
         });
         assert_eq!(
             extract_role_from_claims(kc_claims.as_object().expect("obj"), &keycloak_cfg),
-            ActorRole::Human
+            Some(ActorRole::Human)
         );
 
-        // Rôle `viewer` lecture seule (D027 / D443) : moindre privilège strict
+        // Rôle `viewer` lecture seule (D027 / D443)
         let viewer_zitadel = json!({
             "urn:zitadel:iam:org:project:roles": {
                 "viewer": { "12345": "trimtab.local" }
@@ -824,15 +951,37 @@ mod tests {
         });
         assert_eq!(
             extract_role_from_claims(viewer_zitadel.as_object().expect("obj"), &zitadel_cfg),
-            ActorRole::Viewer
+            Some(ActorRole::Viewer)
         );
 
+        // Claims Zitadel qualifié par audience et multi-projets
+        let qualified_viewer = json!({
+            "urn:zitadel:iam:org:project:proj-42:roles": {
+                "viewer": { "12345": "trimtab.local" }
+            }
+        });
+        assert_eq!(
+            extract_role_from_claims(qualified_viewer.as_object().expect("obj"), &zitadel_cfg),
+            Some(ActorRole::Viewer)
+        );
+
+        let projects_viewer = json!({
+            "urn:zitadel:iam:org:projects:roles": {
+                "viewer": { "12345": "trimtab.local" }
+            }
+        });
+        assert_eq!(
+            extract_role_from_claims(projects_viewer.as_object().expect("obj"), &zitadel_cfg),
+            Some(ActorRole::Viewer)
+        );
+
+        // Précédence human > agent > viewer
         let viewer_and_human = json!({
             "realm_access": { "roles": ["human", "viewer"] }
         });
         assert_eq!(
             extract_role_from_claims(viewer_and_human.as_object().expect("obj"), &keycloak_cfg),
-            ActorRole::Viewer
+            Some(ActorRole::Human)
         );
 
         let viewer_and_agent = json!({
@@ -840,7 +989,7 @@ mod tests {
         });
         assert_eq!(
             extract_role_from_claims(viewer_and_agent.as_object().expect("obj"), &keycloak_cfg),
-            ActorRole::Viewer
+            Some(ActorRole::Agent)
         );
 
         let custom_viewer_cfg = OidcConfig {
@@ -856,16 +1005,25 @@ mod tests {
                 custom_viewer_claims.as_object().expect("obj"),
                 &custom_viewer_cfg
             ),
-            ActorRole::Viewer
+            Some(ActorRole::Viewer)
         );
 
+        // Fail-closed strict : aucun rôle reconnu => None (jamais Agent par défaut)
         let empty_claims = json!({});
         assert_eq!(
             extract_role_from_claims(
                 empty_claims.as_object().expect("obj"),
                 &OidcConfig::default()
             ),
-            ActorRole::Agent
+            None
+        );
+
+        let unknown_role_claims = json!({
+            "urn:zitadel:iam:org:project:roles": { "unknown": {} }
+        });
+        assert_eq!(
+            extract_role_from_claims(unknown_role_claims.as_object().expect("obj"), &zitadel_cfg),
+            None
         );
     }
 
