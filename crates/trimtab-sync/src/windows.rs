@@ -666,24 +666,21 @@ mod tests {
     fn parses_scheduled_tasks_and_extracts_vault_paths() {
         let script = r#"
 $ErrorActionPreference = 'Stop'
-git --git-dir='C:\Users\Thibaut\.trimtab-vault-git\chalet.git' --work-tree='C:\Users\Thibaut\Mon Drive\Chalet Obsidian' add -A
+git --git-dir='C:\Users\Dev\.trimtab-vault-git\acme.git' --work-tree='C:\Users\Dev\Mon Drive\Acme Obsidian' add -A
 "#;
         let (gd, wt) = extract_vault_paths_from_script(script);
         assert_eq!(
             gd.as_deref(),
-            Some(r"C:\Users\Thibaut\.trimtab-vault-git\chalet.git")
+            Some(r"C:\Users\Dev\.trimtab-vault-git\acme.git")
         );
-        assert_eq!(
-            wt.as_deref(),
-            Some(r"C:\Users\Thibaut\Mon Drive\Chalet Obsidian")
-        );
+        assert_eq!(wt.as_deref(), Some(r"C:\Users\Dev\Mon Drive\Acme Obsidian"));
 
         let json = r#"[
           {
-            "TaskName": "TrimtabVaultSync-chalet",
+            "TaskName": "TrimtabVaultSync-acme",
             "State": "Ready",
             "Execute": "powershell.exe",
-            "Arguments": "-NoProfile -WindowStyle Hidden -File \"C:\\Users\\Thibaut\\.trimtab-vault-git\\sync-chalet.ps1\""
+            "Arguments": "-NoProfile -WindowStyle Hidden -File \"C:\\Users\\Dev\\.trimtab-vault-git\\sync-acme.ps1\""
           },
           {
             "TaskName": "TrimtabSyncCompanion",
@@ -694,11 +691,11 @@ git --git-dir='C:\Users\Thibaut\.trimtab-vault-git\chalet.git' --work-tree='C:\U
         ]"#;
         let tasks = parse_scheduled_tasks_json(json);
         assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].task_name, "TrimtabVaultSync-chalet");
-        assert_eq!(tasks[0].detected_project_id.as_deref(), Some("chalet"));
+        assert_eq!(tasks[0].task_name, "TrimtabVaultSync-acme");
+        assert_eq!(tasks[0].detected_project_id.as_deref(), Some("acme"));
         assert_eq!(
             tasks[0].script_path.as_deref(),
-            Some(r"C:\Users\Thibaut\.trimtab-vault-git\sync-chalet.ps1")
+            Some(r"C:\Users\Dev\.trimtab-vault-git\sync-acme.ps1")
         );
     }
 

@@ -2,6 +2,28 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.18.0] — 2026-12-21
+
+### Ajouté — Rôle OIDC `viewer` lecture seule strict (D027 / D443)
+- **Sécurité & OIDC (`src/security/mod.rs`, `src/security/oidc.rs`, `src/cli/mod.rs`)** :
+  - Nouveau rôle `ActorRole::Viewer` configurable via `TRIMTAB_OIDC_VIEWER_ROLE` / `--oidc-viewer-role` (défaut `"viewer"`, rétrocompatible si absent).
+  - Principe de moindre privilège à l'extraction des claims OIDC : si le jeton porte le rôle `viewer`, il prévaut sur `human` et `agent`.
+- **Défense en profondeur HTTP, moteur & MCP (`src/api/mod.rs`, `src/api/auth.rs`, `src/domain/`, `src/mcp/mod.rs`)** :
+  - Middleware HTTP `viewer_read_only_middleware` bloquant en `403 Forbidden` toute requête mutante (`POST`/`PUT`/`PATCH`/`DELETE`) sur `/v1/*` et `/api/*` pour le rôle `viewer`, tout en autorisant les endpoints de lecture purs (`GET`/`HEAD`/`OPTIONS` et `POST` lecture seule : `/events/ticket`, `/vectors/beacon`, `/design/{inspect,screenshot,lint,export-code}`).
+  - Garde-fou domaine `ensure_can_write` sur l'ensemble des mutations tâches, preuves, attentes, Inbox et interruptions, et refus systématique des endpoints `/v1/admin/*` et `/v1/system/flags/*`.
+  - Filtrage MCP strict : pour `viewer`, `tools/list` n'expose que les outils annotés `readOnlyHint: true` et `tools/call` rejette tout outil non lecture seule ; `initialize` annonce le mode lecture seule.
+- **Interface Web (`src/ui/app.js`, `src/ui/index.html`)** :
+  - Affichage du badge `lecture seule` (`body.role-viewer`), prise en charge de `viewer_role_value` dans `/auth/config` et option `viewer` dans le sélecteur de rôle local.
+
+### Retiré — Assainissement Open Source & étanchéité `Trimtab-Community` (D026 / D446)
+- Retrait complet du code propriétaire **Trimtab Bridge / Enterprise** du dépôt public `CloudToDoor/Trimtab-Community` (`crates/trimtab-fleet-proto/`, `src/fleet/`, `src/cli/fleet.rs`, endpoint `/v1/system/fleet`, onglet et routes `/api/fleet*` dans `trimtab-sync`, `docs/rfc/RFC-0002-fleet-control-plane.md`, migration `0009_v1_15_fleet_bridge.sql` et `tests/lot24_v1_15_0_bridge_policy_enforcer.rs`).
+- **Rétrocompatibilité base SQLite** : les bases existantes ayant déjà appliqué `0009_v1_15_fleet_bridge` continuent de s'ouvrir sans erreur ni perte de données.
+- Purge des noms de projets internes et chemins personnels résiduels dans les fixtures de tests et placeholders UI (D001).
+
+### Corrigé
+- **Scoping OIDC `sub:` sur `claim_task` (`src/mcp/mod.rs`, `src/api/handlers.rs`)** : aligne `claim_task` sur le même identifiant de session scopé par sujet OIDC (`{sub}:{session_id}`) que `record_evidence`, `open_wait` et `transition_task`, supprimant les faux conflits de propriété de session en mode OIDC.
+- **Tolérance de dérive d'horloge OIDC dans `trimtab-sync` (`crates/trimtab-sync/src/oidc.rs`)** : antidate `iat` de 30 secondes dans l'assertion JWT-bearer RS256 afin d'éviter les rejets `HTTP 400 invalid_grant / invalid assertion` de Zitadel lorsque l'horloge du poste est légèrement en avance.
+
 ## [1.17.0] — 2026-12-15
 
 ### Ajouté & Corrigé — Réalignement `CloudToDoor/Trimtab-Community` & Hotfix terrain `trimtab-sync` (Lot A)

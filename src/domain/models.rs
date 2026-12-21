@@ -44,6 +44,17 @@ impl ActorContext {
         }
     }
 
+    pub fn viewer(actor: impl Into<String>) -> Self {
+        Self {
+            actor: actor.into(),
+            role: ActorRole::Viewer,
+            session_id: None,
+            subject: None,
+            session_locked: false,
+            groups: Vec::new(),
+        }
+    }
+
     pub fn system(actor: impl Into<String>) -> Self {
         Self {
             actor: actor.into(),

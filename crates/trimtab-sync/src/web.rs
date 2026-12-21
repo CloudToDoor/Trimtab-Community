@@ -20,7 +20,6 @@ use tokio::sync::broadcast;
 
 use crate::config::{RemoteServer, SyncTarget};
 use crate::engine::{SyncEngine, SyncEvent};
-use crate::fleet::{run_local_trimtab_enroll, LocalEnrollRequest};
 use crate::windows::{
     build_target_from_windows_task, delete_windows_task, disable_windows_task,
     get_autostart_status, list_windows_trimtab_tasks, open_in_system, set_autostart_enabled,
@@ -83,9 +82,6 @@ pub fn build_router(state: WebState) -> Router {
         .route("/remotes", post(post_upsert_remote))
         .route("/remotes/{id}", delete(delete_remote_handler))
         .route("/remotes/{id}/discover", post(post_discover_remote))
-        .route("/fleet", get(get_fleet_statuses))
-        .route("/fleet/refresh", post(post_refresh_fleet))
-        .route("/fleet/enroll", post(post_enroll_local))
         .route("/windows/tasks", get(get_windows_tasks))
         .route("/windows/tasks/import", post(post_import_windows_task))
         .route(
@@ -305,9 +301,6 @@ async fn healthz(State(state): State<WebState>) -> Json<Value> {
         "version": full.version,
         "targets_count": full.summary.total,
         "alerts_count": full.summary.alerts,
-        "fleet_alerts_count": full.summary.fleet_alerts,
-        "fleet_alert_level": full.summary.fleet_alert_level,
-        "fleet_alert_summary": full.summary.fleet_alert_summary,
         "global_paused": full.global_paused
     }))
 }
@@ -658,50 +651,6 @@ async fn post_windows_autostart(Json(body): Json<AutostartPayload>) -> Response 
     match set_autostart_enabled(body.enabled).await {
         Ok(status) => Json(json!(status)).into_response(),
         Err(err) => json_error(StatusCode::BAD_REQUEST, "autostart_error", &err),
-    }
-}
-
-async fn get_fleet_statuses(State(state): State<WebState>) -> Json<Value> {
-    Json(json!({
-        "fleet": state.engine.fleet_statuses()
-    }))
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RefreshFleetPayload {
-    #[serde(default)]
-    remote_id: Option<String>,
-}
-
-async fn post_refresh_fleet(
-    State(state): State<WebState>,
-    Json(body): Json<RefreshFleetPayload>,
-) -> Json<Value> {
-    let items = state
-        .engine
-        .refresh_fleet_statuses(body.remote_id.as_deref())
-        .await;
-    Json(json!({
-        "fleet": items,
-        "state": state.engine.full_state()
-    }))
-}
-
-async fn post_enroll_local(
-    State(state): State<WebState>,
-    Json(body): Json<LocalEnrollRequest>,
-) -> Response {
-    match run_local_trimtab_enroll(&body).await {
-        Ok(res) => {
-            if res.executed {
-                let eng = state.engine.clone();
-                tokio::spawn(async move {
-                    let _ = eng.refresh_fleet_statuses(None).await;
-                });
-            }
-            Json(json!(res)).into_response()
-        }
-        Err(err) => json_error(StatusCode::BAD_REQUEST, "enroll_error", &err),
     }
 }
 

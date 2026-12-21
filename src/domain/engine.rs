@@ -40,6 +40,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: CreateTaskCmd,
     ) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "create_task")?;
         if cmd.title.trim().is_empty() {
             return Err(DomainError::InvalidInput(
                 "le titre de la tâche ne peut pas être vide".to_string(),
@@ -245,6 +246,7 @@ impl ProtocolEngine {
     /// session (typiquement une session éphémère morte), à condition de fournir `takeover_reason`
     /// non vide et la bonne `expected_version` (D021, A3=a).
     pub fn claim_task(&self, actor: &ActorContext, cmd: ClaimTaskCmd) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "claim_task")?;
         let session_id = cmd.session_id.trim().to_string();
         if session_id.is_empty() {
             return Err(DomainError::InvalidInput(
@@ -360,6 +362,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: ReleaseTaskCmd,
     ) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "release_task")?;
         let pack = self.require_pack(&cmd.project_id)?;
 
         self.db.with_conn(|conn| {
@@ -405,6 +408,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: RecordEvidenceCmd,
     ) -> Result<TaskEvidence, DomainError> {
+        ensure_can_write(actor, "record_evidence")?;
         let pack = self.require_pack(&cmd.project_id)?;
         let protocol = protocol_of(&pack)?;
         let gate = protocol
@@ -440,6 +444,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: OpenWaitCmd,
     ) -> Result<UserWait, DomainError> {
+        ensure_can_write(actor, "open_wait")?;
         if cmd.prompt.trim().is_empty() {
             return Err(DomainError::InvalidInput(
                 "le prompt de l'attente utilisateur ne peut pas être vide".to_string(),
@@ -522,6 +527,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: ResolveWaitCmd,
     ) -> Result<UserWait, DomainError> {
+        ensure_can_write(actor, "resolve_wait")?;
         let pack = self.require_pack(&cmd.project_id)?;
 
         self.db.with_conn(|conn| {
@@ -614,6 +620,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: RejectWaitCmd,
     ) -> Result<UserWait, DomainError> {
+        ensure_can_write(actor, "reject_wait")?;
         let reason = cmd.reason.trim();
         if reason.is_empty() {
             return Err(DomainError::InvalidInput(
@@ -714,6 +721,7 @@ impl ProtocolEngine {
         wait_id: &str,
         note: &str,
     ) -> Result<UserWait, DomainError> {
+        ensure_can_write(actor, "cancel_wait")?;
         let pack = self.require_pack(project_id)?;
 
         self.db.with_conn(|conn| {
@@ -872,6 +880,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: CancelTaskCmd,
     ) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "cancel_task")?;
         if cmd.close_reason == CloseReason::Completed {
             return Err(DomainError::InvalidInput(
                 "utilisez transition_task vers 'clos' pour une tâche terminée (close_reason='completed')".to_string(),
@@ -1035,6 +1044,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: TransitionTaskCmd,
     ) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "transition_task")?;
         if cmd.target_state == TaskState::Annulee {
             let reason = cmd
                 .next_action
@@ -1390,6 +1400,20 @@ fn protocol_of(pack: &LoadedPack) -> Result<&ProtocolSpec, DomainError> {
     pack.protocol
         .as_ref()
         .ok_or_else(|| DomainError::ProtocolNotConfigured(pack.project_id.clone()))
+}
+
+pub(crate) fn ensure_can_write(
+    actor: &ActorContext,
+    action: &'static str,
+) -> Result<(), DomainError> {
+    if actor.role.can_write() {
+        Ok(())
+    } else {
+        Err(DomainError::ForbiddenRole {
+            action,
+            role: actor.role,
+        })
+    }
 }
 
 pub(crate) fn require_task_tx(

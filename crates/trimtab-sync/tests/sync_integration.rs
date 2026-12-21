@@ -414,9 +414,9 @@ async fn local_web_api_enforces_csrf_host_origin_and_serves_ui() {
 #[test]
 fn windows_task_migration_builds_valid_vault_target_from_script() {
     let tmp = tempdir().expect("tempdir");
-    let script_path = tmp.path().join("sync-lockheed.ps1");
-    let wt = tmp.path().join("drive").join("Lockheed Obsidian");
-    let gd = tmp.path().join("git-dirs").join("lockheed.git");
+    let script_path = tmp.path().join("sync-acme.ps1");
+    let wt = tmp.path().join("drive").join("Acme Obsidian");
+    let gd = tmp.path().join("git-dirs").join("acme.git");
     std::fs::write(
         &script_path,
         format!(
@@ -428,7 +428,7 @@ fn windows_task_migration_builds_valid_vault_target_from_script() {
     .expect("write script");
 
     let json_raw = json!([{
-        "TaskName": "TrimtabVaultSync-lockheed",
+        "TaskName": "TrimtabVaultSync-acme",
         "State": "Ready",
         "Execute": "powershell.exe",
         "Arguments": format!("-NoProfile -WindowStyle Hidden -File \"{}\"", script_path.display())
@@ -439,7 +439,7 @@ fn windows_task_migration_builds_valid_vault_target_from_script() {
     assert_eq!(tasks.len(), 1);
     let target = build_target_from_windows_task(&tasks[0]).expect("build target");
     assert_eq!(target.kind, TargetKind::Vault);
-    assert_eq!(target.project_id.as_deref(), Some("lockheed"));
+    assert_eq!(target.project_id.as_deref(), Some("acme"));
     assert_eq!(target.work_tree, wt.display().to_string());
     assert_eq!(
         target.git_dir.as_deref(),
@@ -447,7 +447,7 @@ fn windows_task_migration_builds_valid_vault_target_from_script() {
     );
     assert_eq!(
         target.imported_from_task.as_deref(),
-        Some("TrimtabVaultSync-lockheed")
+        Some("TrimtabVaultSync-acme")
     );
 }
 
@@ -479,330 +479,6 @@ async fn security_audit_regressions_c1_h1_h3_m3_are_blocked() {
         "v1"
     )
     .is_err());
-}
-
-#[tokio::test]
-async fn lot_m3_bridge_fleet_monitoring_tray_healthz_and_enroll_assistant() {
-    use std::sync::Mutex;
-
-    // Serveur Trimtab mock dont l'état de conformité Bridge évolue (expiring_soon -> revoked)
-    let compliance = Arc::new(Mutex::new(("compliant".to_string(), true, Some(7200i64))));
-    let c_clone = Arc::clone(&compliance);
-    let mock_trimtab = Router::new()
-        .route(
-            "/v1/system/fleet",
-            get(move || {
-                let st = c_clone
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| ("unmanaged".to_string(), false, None));
-                async move {
-                    Json(json!({
-                        "managed": true,
-                        "source": "bridge_enrolled",
-                        "compliance_state": st.0,
-                        "fleet_id": "cloudtodoor-consultants",
-                        "instance_id": "inst_01M3TEST",
-                        "bridge_url": "https://bridge.example.com",
-                        "policy_revision": 4,
-                        "expires_at": "2027-01-01T00:00:00Z",
-                        "lease_remaining_secs": st.2,
-                        "expiring_soon": st.1,
-                        "offline_grace_mode": "read_only",
-                        "revoked": st.0 == "revoked",
-                        "restrictions": {
-                            "deny_mcp_tools": ["exec_*"],
-                            "mandatory_rules_count": 2,
-                            "signed_license_active": true
-                        }
-                    }))
-                }
-            }),
-        )
-        .route(
-            "/v1/system/licence",
-            get(|| async {
-                Json(json!({
-                    "license_status": "valid",
-                    "license": {
-                        "edition": "commercial",
-                        "verification": "signed",
-                        "licensee": "Acme Consulting",
-                        "expires_at": "2027-12-31"
-                    }
-                }))
-            }),
-        )
-        .route(
-            "/v1/system/update-check",
-            get(|| async {
-                Json(json!({
-                    "enabled": true,
-                    "update_available": false,
-                    "current_version": "1.16.0",
-                    "latest_version": "1.16.0"
-                }))
-            }),
-        );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
-    let mock_addr = listener.local_addr().expect("mock addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_trimtab).await;
-    });
-
-    let tmp = tempdir().expect("tempdir");
-    let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
-    engine
-        .upsert_remote(RemoteServer {
-            id: "local-tt".to_string(),
-            name: "Poste Consultant".to_string(),
-            url: format!("http://{mock_addr}"),
-            token_env: None,
-            oidc_secret_env: None,
-            oidc_issuer: None,
-            oidc_scopes: None,
-        })
-        .expect("upsert remote");
-
-    let web_state = WebState::new(engine, "127.0.0.1:7421".parse().expect("addr"));
-    let csrf = web_state.csrf_token.as_str().to_string();
-    let app = build_router(web_state);
-
-    // 1. Rafraîchissement flotte : bail expirant bientôt -> warning + licence signée détectée
-    let ref_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/fleet/refresh")
-                .header("host", "127.0.0.1:7421")
-                .header("origin", "http://127.0.0.1:7421")
-                .header("content-type", "application/json")
-                .header("x-trimtab-sync-token", &csrf)
-                .body(Body::from("{}"))
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(ref_resp.status(), StatusCode::OK);
-    let ref_bytes = ref_resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect")
-        .to_bytes();
-    let ref_json: Value = serde_json::from_slice(&ref_bytes).expect("json");
-    let first = ref_json
-        .get("fleet")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .expect("first fleet item");
-    assert_eq!(first.get("managed").and_then(Value::as_bool), Some(true));
-    assert_eq!(
-        first.get("signed_license_active").and_then(Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        first.get("alert_level").and_then(Value::as_str),
-        Some("warning")
-    );
-
-    // /healthz remonte l'alerte flotte pour le System Tray Windows
-    let hz_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/healthz")
-                .header("host", "127.0.0.1:7421")
-                .body(Body::empty())
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(hz_resp.status(), StatusCode::OK);
-    let hz_bytes = hz_resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect")
-        .to_bytes();
-    let hz_json: Value = serde_json::from_slice(&hz_bytes).expect("json");
-    assert_eq!(
-        hz_json.get("fleet_alerts_count").and_then(Value::as_u64),
-        Some(1)
-    );
-    assert_eq!(
-        hz_json.get("fleet_alert_level").and_then(Value::as_str),
-        Some("warning")
-    );
-
-    // 2. Passage en état révoqué -> alerte critique remontée sur /healthz
-    if let Ok(mut g) = compliance.lock() {
-        *g = ("revoked".to_string(), false, Some(-60));
-    }
-    let _ = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/fleet/refresh")
-                .header("host", "127.0.0.1:7421")
-                .header("origin", "http://127.0.0.1:7421")
-                .header("content-type", "application/json")
-                .header("x-trimtab-sync-token", &csrf)
-                .body(Body::from("{}"))
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    let hz2_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/healthz")
-                .header("host", "127.0.0.1:7421")
-                .body(Body::empty())
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    let hz2_bytes = hz2_resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect")
-        .to_bytes();
-    let hz2_json: Value = serde_json::from_slice(&hz2_bytes).expect("json");
-    assert_eq!(
-        hz2_json.get("fleet_alert_level").and_then(Value::as_str),
-        Some("critical")
-    );
-
-    // 3. Assistant d'enrôlement 1-clic : dry_run génère la commande + rejette HTTP distant / binaire arbitraire
-    let dry_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/fleet/enroll")
-                .header("host", "127.0.0.1:7421")
-                .header("origin", "http://127.0.0.1:7421")
-                .header("content-type", "application/json")
-                .header("x-trimtab-sync-token", &csrf)
-                .body(Body::from(
-                    json!({
-                        "bridge_url": "https://bridge.example.com",
-                        "token": "tok_oneshot_abc",
-                        "dry_run": true
-                    })
-                    .to_string(),
-                ))
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(dry_resp.status(), StatusCode::OK);
-    let dry_bytes = dry_resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect")
-        .to_bytes();
-    let dry_json: Value = serde_json::from_slice(&dry_bytes).expect("json");
-    assert_eq!(
-        dry_json.get("executed").and_then(Value::as_bool),
-        Some(false)
-    );
-    assert!(dry_json
-        .get("enroll_command")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.contains("trimtab enroll --bridge https://bridge.example.com")));
-
-    let bad_http_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/fleet/enroll")
-                .header("host", "127.0.0.1:7421")
-                .header("origin", "http://127.0.0.1:7421")
-                .header("content-type", "application/json")
-                .header("x-trimtab-sync-token", &csrf)
-                .body(Body::from(
-                    json!({
-                        "bridge_url": "http://bridge.example.com",
-                        "token": "tok_oneshot_abc",
-                        "dry_run": true
-                    })
-                    .to_string(),
-                ))
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(bad_http_resp.status(), StatusCode::BAD_REQUEST);
-
-    let bad_bin_resp = app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/fleet/enroll")
-                .header("host", "127.0.0.1:7421")
-                .header("origin", "http://127.0.0.1:7421")
-                .header("content-type", "application/json")
-                .header("x-trimtab-sync-token", &csrf)
-                .body(Body::from(
-                    json!({
-                        "bridge_url": "https://bridge.example.com",
-                        "token": "tok_oneshot_abc",
-                        "trimtab_bin": "powershell.exe",
-                        "dry_run": true
-                    })
-                    .to_string(),
-                ))
-                .expect("req"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(bad_bin_resp.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn fleet_reports_clear_404_upgrade_hint_for_pre_v115_servers() {
-    let mock_old = Router::new().route(
-        "/healthz",
-        get(|| async { Json(json!({ "status": "ok" })) }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_old).await;
-    });
-
-    let tmp = tempdir().expect("tempdir");
-    let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
-    engine
-        .upsert_remote(RemoteServer {
-            id: "old".to_string(),
-            name: "Trimtab v1.13".to_string(),
-            url: format!("http://{addr}"),
-            token_env: None,
-            oidc_secret_env: None,
-            oidc_issuer: None,
-            oidc_scopes: None,
-        })
-        .expect("upsert");
-
-    let statuses = engine.refresh_fleet_statuses(Some("old")).await;
-    assert_eq!(statuses.len(), 1);
-    let st = statuses.first().expect("status");
-    assert!(!st.reachable);
-    let err = st.last_error.as_deref().unwrap_or("");
-    assert!(
-        err.contains("HTTP 404") && err.contains("v1.15.0"),
-        "message 404 inattendu : {err}"
-    );
 }
 
 #[tokio::test]
@@ -869,6 +545,17 @@ async fn oidc_zitadel_jwt_profile_authenticates_caches_and_renews_on_401() {
                     dec.claims.get("sub").and_then(Value::as_str),
                     Some("4029558909")
                 );
+                // Marge anti-dérive d'horloge (iat antidaté de 30 s) pour Zitadel
+                let now_secs = jiff::Timestamp::now().as_second().max(0) as u64;
+                let iat = dec
+                    .claims
+                    .get("iat")
+                    .and_then(Value::as_u64)
+                    .expect("iat claim");
+                assert!(
+                    now_secs.saturating_sub(iat) >= 25,
+                    "iat ({iat}) doit être antidaté d'au moins 25s par rapport à now ({now_secs})"
+                );
 
                 hits.fetch_add(1, Ordering::SeqCst);
                 let g = gen_ref.load(Ordering::SeqCst);
@@ -905,7 +592,7 @@ async fn oidc_zitadel_jwt_profile_authenticates_caches_and_renews_on_401() {
             }),
         )
         .route(
-            "/v1/system/fleet",
+            "/v1/projects",
             get(move |headers: HeaderMap| {
                 let gen_ref = Arc::clone(&gen_api);
                 async move {
@@ -923,12 +610,11 @@ async fn oidc_zitadel_jwt_profile_authenticates_caches_and_renews_on_401() {
                     }
                     (
                         StatusCode::OK,
-                        Json(json!({
-                            "managed": false,
-                            "source": "unmanaged",
-                            "compliance_state": "unmanaged",
-                            "revoked": false
-                        })),
+                        Json(json!([{
+                            "project_id": "demo",
+                            "name": "Projet Demo",
+                            "is_default": true
+                        }])),
                     )
                 }
             }),
@@ -957,33 +643,41 @@ async fn oidc_zitadel_jwt_profile_authenticates_caches_and_renews_on_401() {
     let env_file_var = format!("{env_name}_FILE");
     std::env::set_var(&env_file_var, &profile_path);
 
+    let remote = RemoteServer {
+        id: "zitadel-prod".to_string(),
+        name: "Trimtab Zitadel".to_string(),
+        url: format!("http://{tt_addr}"),
+        token_env: None,
+        oidc_secret_env: Some(env_name.to_string()),
+        oidc_issuer: None,
+        oidc_scopes: None,
+    };
     let engine = SyncEngine::open(tmp.path().join("cfg.yaml")).expect("engine");
-    engine
-        .upsert_remote(RemoteServer {
-            id: "zitadel-prod".to_string(),
-            name: "Trimtab Zitadel".to_string(),
-            url: format!("http://{tt_addr}"),
-            token_env: None,
-            oidc_secret_env: Some(env_name.to_string()),
-            oidc_issuer: None,
-            oidc_scopes: None,
-        })
-        .expect("upsert");
+    engine.upsert_remote(remote.clone()).expect("upsert");
 
     // 1. Premier appel : échange OIDC + succès 200
-    let st1 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
-    assert!(st1.first().expect("st1").reachable);
+    let p1 = engine
+        .discover_remote_projects(&remote)
+        .await
+        .expect("discover 1");
+    assert_eq!(p1.len(), 1);
     assert_eq!(token_hits.load(Ordering::SeqCst), 1);
 
     // 2. Deuxième appel : jeton réutilisé depuis le cache (0 nouvel appel /oauth/v2/token)
-    let st2 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
-    assert!(st2.first().expect("st2").reachable);
+    let p2 = engine
+        .discover_remote_projects(&remote)
+        .await
+        .expect("discover 2");
+    assert_eq!(p2.len(), 1);
     assert_eq!(token_hits.load(Ordering::SeqCst), 1);
 
     // 3. Rotation côté serveur -> ancien jeton renvoie 401 -> invalidation + renouvellement auto
     active_generation.store(2, Ordering::SeqCst);
-    let st3 = engine.refresh_fleet_statuses(Some("zitadel-prod")).await;
-    assert!(st3.first().expect("st3").reachable);
+    let p3 = engine
+        .discover_remote_projects(&remote)
+        .await
+        .expect("discover 3");
+    assert_eq!(p3.len(), 1);
     assert_eq!(token_hits.load(Ordering::SeqCst), 2);
 
     std::env::remove_var(&env_file_var);

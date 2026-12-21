@@ -684,10 +684,10 @@ fn claim_non_empty_str(claims: &Map<String, Value>, key: &str) -> Option<String>
         .map(str::to_string)
 }
 
-/// Extrait le rôle (`human` vs `agent`) avec moindre privilège strict (D010).
-/// Prend en charge les tableaux JSON (`["human"]`), les chaînes (`"human"`),
+/// Extrait le rôle (`human`, `agent` ou `viewer`) avec moindre privilège strict (D010, D027).
+/// Prend en charge les tableaux JSON (`["human"]`), les chaînes (`"viewer"`),
 /// les chemins imbriqués (`realm_access.roles`) et le format objet Zitadel
-/// (`{"human": {"org_id": "domain"}}`).
+/// (`{"viewer": {"org_id": "domain"}}`).
 pub fn extract_role_from_claims(claims: &Map<String, Value>, config: &OidcConfig) -> ActorRole {
     let claim_value = lookup_claim_value(claims, &config.role_claim);
     let Some(val) = claim_value else {
@@ -696,10 +696,14 @@ pub fn extract_role_from_claims(claims: &Map<String, Value>, config: &OidcConfig
 
     let has_human = value_contains_role(val, &config.human_role_value);
     let has_agent = value_contains_role(val, &config.agent_role_value);
+    let has_viewer = !config.viewer_role_value.trim().is_empty()
+        && value_contains_role(val, &config.viewer_role_value);
 
-    // Moindre privilège : le rôle `human` n'est accordé que si explicitement présent
-    // et non accompagné du rôle `agent`.
-    if has_human && !has_agent {
+    // Moindre privilège strict : `viewer` (lecture seule) l'emporte sur tout autre rôle ;
+    // `human` n'est accordé que si explicitement présent sans `agent` ni `viewer`.
+    if has_viewer {
+        ActorRole::Viewer
+    } else if has_human && !has_agent {
         ActorRole::Human
     } else {
         ActorRole::Agent
@@ -805,11 +809,54 @@ mod tests {
             ..OidcConfig::default()
         };
         let kc_claims = json!({
-            "realm_access": { "roles": ["human", "viewer"] }
+            "realm_access": { "roles": ["human", "member"] }
         });
         assert_eq!(
             extract_role_from_claims(kc_claims.as_object().expect("obj"), &keycloak_cfg),
             ActorRole::Human
+        );
+
+        // Rôle `viewer` lecture seule (D027 / D443) : moindre privilège strict
+        let viewer_zitadel = json!({
+            "urn:zitadel:iam:org:project:roles": {
+                "viewer": { "12345": "trimtab.local" }
+            }
+        });
+        assert_eq!(
+            extract_role_from_claims(viewer_zitadel.as_object().expect("obj"), &zitadel_cfg),
+            ActorRole::Viewer
+        );
+
+        let viewer_and_human = json!({
+            "realm_access": { "roles": ["human", "viewer"] }
+        });
+        assert_eq!(
+            extract_role_from_claims(viewer_and_human.as_object().expect("obj"), &keycloak_cfg),
+            ActorRole::Viewer
+        );
+
+        let viewer_and_agent = json!({
+            "realm_access": { "roles": ["agent", "viewer"] }
+        });
+        assert_eq!(
+            extract_role_from_claims(viewer_and_agent.as_object().expect("obj"), &keycloak_cfg),
+            ActorRole::Viewer
+        );
+
+        let custom_viewer_cfg = OidcConfig {
+            role_claim: "realm_access.roles".to_string(),
+            viewer_role_value: "observateur".to_string(),
+            ..OidcConfig::default()
+        };
+        let custom_viewer_claims = json!({
+            "realm_access": { "roles": ["observateur"] }
+        });
+        assert_eq!(
+            extract_role_from_claims(
+                custom_viewer_claims.as_object().expect("obj"),
+                &custom_viewer_cfg
+            ),
+            ActorRole::Viewer
         );
 
         let empty_claims = json!({});

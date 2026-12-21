@@ -2,8 +2,8 @@ use rusqlite::{params, TransactionBehavior};
 use serde_json::json;
 
 use crate::domain::engine::{
-    check_owner, check_version, normalize_session_opt, require_task_tx, validate_profile_for_pack,
-    ProtocolEngine,
+    check_owner, check_version, ensure_can_write, normalize_session_opt, require_task_tx,
+    validate_profile_for_pack, ProtocolEngine,
 };
 use crate::domain::{
     ActorContext, AmendTaskCmd, CaptureInboxCmd, DomainError, InboxItem, InboxStatus, JitRule,
@@ -17,6 +17,7 @@ use crate::storage::StorageError;
 impl ProtocolEngine {
     /// Amendement propre d'une tâche active (verrou optimiste + session propriétaire).
     pub fn amend_task(&self, actor: &ActorContext, cmd: AmendTaskCmd) -> Result<Task, DomainError> {
+        ensure_can_write(actor, "amend_task")?;
         let pack = self.require_pack(&cmd.project_id)?;
 
         self.db.with_conn(|conn| {
@@ -120,6 +121,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: PushUrgentCmd,
     ) -> Result<(Task, Task), DomainError> {
+        ensure_can_write(actor, "push_urgent_task")?;
         if cmd.urgent_title.trim().is_empty() {
             return Err(DomainError::InvalidInput(
                 "le titre de la tâche urgente ne peut pas être vide".to_string(),
@@ -235,6 +237,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: CaptureInboxCmd,
     ) -> Result<InboxItem, DomainError> {
+        ensure_can_write(actor, "capture_inbox")?;
         if cmd.title.trim().is_empty() {
             return Err(DomainError::InvalidInput(
                 "le titre Inbox ne peut pas être vide".to_string(),
@@ -345,6 +348,7 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: PromoteInboxCmd,
     ) -> Result<(InboxItem, Task), DomainError> {
+        ensure_can_write(actor, "promote_inbox")?;
         let pack = self.require_pack(&cmd.project_id)?;
         validate_profile_for_pack(&pack, &cmd.profile)?;
         let domains_json = serde_json::to_string(&cmd.domains)
@@ -426,6 +430,7 @@ impl ProtocolEngine {
         project_id: &str,
         item_id: &str,
     ) -> Result<InboxItem, DomainError> {
+        ensure_can_write(actor, "dismiss_inbox")?;
         let pack = self.require_pack(project_id)?;
 
         self.db.with_conn(|conn| {

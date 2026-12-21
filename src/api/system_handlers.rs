@@ -186,21 +186,3 @@ pub async fn update_check(
     let status = state.update_checker.check().await;
     Ok(Json(json!(status)))
 }
-
-/// `GET /v1/system/fleet` : état d'enrôlement Trimtab Bridge, révision de politique signée
-/// et restrictions actives (RFC-0002, Lot M1 ; aucun secret exposé).
-pub async fn fleet_status(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
-    let status = state.fleet.status();
-    Ok(Json(json!(status)))
-}
-
-pub(crate) fn fleet_denial_response(denial: crate::fleet::FleetDenial) -> ApiErrorResponse {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({ "error": denial.code, "message": denial.message })),
-    )
-}

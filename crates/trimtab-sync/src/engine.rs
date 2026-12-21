@@ -13,7 +13,6 @@ use crate::config::{
     default_history_path, load_or_create_config, save_config_atomic, ConfigError, RemoteServer,
     SyncConfig, SyncTarget, TargetKind,
 };
-use crate::fleet::{inspect_remote_fleet, FleetAlertLevel, RemoteFleetStatus};
 use crate::git::{inspect_git_status, run_sync_cycle, GitSnapshot, SyncHealth};
 use crate::oidc::OidcTokenCache;
 
@@ -64,7 +63,6 @@ pub struct FullStateResponse {
     pub summary: StateSummary,
     pub remotes: Vec<RemoteServer>,
     pub targets: Vec<TargetWithRuntime>,
-    pub fleet: Vec<RemoteFleetStatus>,
     pub history: Vec<HistoryEntry>,
 }
 
@@ -76,9 +74,6 @@ pub struct StateSummary {
     pub dirty: usize,
     pub alerts: usize,
     pub paused: usize,
-    pub fleet_alerts: usize,
-    pub fleet_alert_level: FleetAlertLevel,
-    pub fleet_alert_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,7 +99,6 @@ pub struct SyncEngine {
     history_path: PathBuf,
     config: Arc<RwLock<SyncConfig>>,
     runtimes: Arc<RwLock<HashMap<String, TargetRuntime>>>,
-    fleet_statuses: Arc<RwLock<HashMap<String, RemoteFleetStatus>>>,
     next_due: Arc<Mutex<HashMap<String, Instant>>>,
     pending_watch: Arc<Mutex<HashMap<String, Instant>>>,
     history: Arc<Mutex<VecDeque<HistoryEntry>>>,
@@ -142,7 +136,6 @@ impl SyncEngine {
             history_path,
             config: Arc::new(RwLock::new(cfg)),
             runtimes: Arc::new(RwLock::new(runtimes)),
-            fleet_statuses: Arc::new(RwLock::new(HashMap::new())),
             next_due: Arc::new(Mutex::new(next_due)),
             pending_watch: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(history)),
@@ -171,7 +164,7 @@ impl SyncEngine {
 
     pub fn overall_tray_level(&self) -> TrayLevel {
         let snap = self.full_state();
-        if snap.summary.alerts > 0 || snap.summary.fleet_alert_level == FleetAlertLevel::Critical {
+        if snap.summary.alerts > 0 {
             TrayLevel::Alert
         } else if snap.summary.syncing > 0 {
             TrayLevel::Syncing
@@ -182,74 +175,12 @@ impl SyncEngine {
         }
     }
 
-    pub fn fleet_statuses(&self) -> Vec<RemoteFleetStatus> {
-        let cfg = self.config_snapshot();
-        let map = match self.fleet_statuses.read() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
-        };
-        cfg.remotes
-            .iter()
-            .filter_map(|r| map.get(&r.id).cloned())
-            .collect()
-    }
-
-    /// Rafraîchit l'état Trimtab Bridge, licence et mise à jour de tous les serveurs configurés
-    /// (ou d'un serveur ciblé par `remote_id`).
-    pub async fn refresh_fleet_statuses(&self, remote_id: Option<&str>) -> Vec<RemoteFleetStatus> {
-        let cfg = self.config_snapshot();
-        let selected: Vec<RemoteServer> = cfg
-            .remotes
-            .into_iter()
-            .filter(|r| remote_id.is_none_or(|id| r.id == id))
-            .collect();
-        let mut results = Vec::with_capacity(selected.len());
-        for remote in &selected {
-            let st = inspect_remote_fleet(&self.http, &self.oidc_cache, remote).await;
-            if let Ok(mut guard) = self.fleet_statuses.write() {
-                guard.insert(remote.id.clone(), st.clone());
-            }
-            results.push(st);
-        }
-        self.emit(
-            "fleet_updated",
-            None,
-            format!(
-                "Conformité Trimtab Bridge actualisée ({} serveur(s))",
-                results.len()
-            ),
-        );
-        results
-    }
-
     pub fn full_state(&self) -> FullStateResponse {
         let cfg = self.config_snapshot();
         let rt_map = match self.runtimes.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         };
-        let fleet_map = match self.fleet_statuses.read() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
-        };
-        let mut fleet = Vec::with_capacity(cfg.remotes.len());
-        let mut fleet_alerts = 0usize;
-        let mut fleet_alert_level = FleetAlertLevel::None;
-        let mut fleet_alert_summary: Option<String> = None;
-        for r in &cfg.remotes {
-            if let Some(st) = fleet_map.get(&r.id) {
-                if st.alert_level != FleetAlertLevel::None {
-                    fleet_alerts += 1;
-                    if st.alert_level == FleetAlertLevel::Critical
-                        || fleet_alert_level == FleetAlertLevel::None
-                    {
-                        fleet_alert_level = st.alert_level;
-                        fleet_alert_summary = st.alert_summary.clone();
-                    }
-                }
-                fleet.push(st.clone());
-            }
-        }
         let mut summary = StateSummary {
             total: cfg.targets.len(),
             synced: 0,
@@ -257,9 +188,6 @@ impl SyncEngine {
             dirty: 0,
             alerts: 0,
             paused: 0,
-            fleet_alerts,
-            fleet_alert_level,
-            fleet_alert_summary,
         };
         let mut targets = Vec::with_capacity(cfg.targets.len());
         for t in cfg.targets {
@@ -296,7 +224,6 @@ impl SyncEngine {
             summary,
             remotes: cfg.remotes,
             targets,
-            fleet,
             history,
         }
     }
@@ -664,9 +591,6 @@ impl SyncEngine {
             Ok(())
         })?;
         self.oidc_cache.invalidate(remote_id);
-        if let Ok(mut guard) = self.fleet_statuses.write() {
-            guard.remove(remote_id);
-        }
         self.emit(
             "config_updated",
             None,
@@ -850,17 +774,6 @@ impl SyncEngine {
         let engine_watch = self.clone();
         tokio::spawn(async move {
             engine_watch.run_watcher_supervisor().await;
-        });
-
-        let engine_fleet = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                tick.tick().await;
-                if !engine_fleet.config_snapshot().remotes.is_empty() {
-                    let _ = engine_fleet.refresh_fleet_statuses(None).await;
-                }
-            }
         });
     }
 

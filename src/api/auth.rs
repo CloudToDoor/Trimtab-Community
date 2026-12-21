@@ -109,6 +109,23 @@ pub async fn extract_actor(
     })
 }
 
+/// Garde-fou strict D027 : interdit toute mutation au rôle lecture seule `viewer`.
+pub fn require_write_role(actor: &ActorContext, action: &str) -> Result<(), ApiErrorResponse> {
+    if actor.role.can_write() {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": format!(
+                    "action '{action}' refusée pour le rôle 'viewer' (lecture seule stricte, D027)"
+                )
+            })),
+        ))
+    }
+}
+
 /// Garde-fou strict D010 : seules les identités de rôle `human` peuvent exécuter
 /// les opérations réservées aux humains (ex. résolution d'attentes).
 pub fn require_human_admin(actor: &ActorContext) -> Result<(), ApiErrorResponse> {

@@ -24,7 +24,7 @@ x-hardening: &hardening
 services:
   trimtab:
     <<: *hardening
-    image: "${TRIMTAB_IMAGE:-ghcr.io/cloudtodoor/trimtab-community:v1.17.0}"
+    image: "${TRIMTAB_IMAGE:-ghcr.io/cloudtodoor/trimtab-community:v1.18.0}"
     # Sans image publiée (ou hors ligne), Compose la construit depuis le dépôt.
     build:
       context: ../..
@@ -42,6 +42,7 @@ services:
       TRIMTAB_OIDC_ISSUER: "${TRIMTAB_OIDC_ISSUER:-}"
       TRIMTAB_OIDC_CLIENT_ID: "${TRIMTAB_OIDC_CLIENT_ID:-}"
       TRIMTAB_OIDC_AUDIENCE: "${TRIMTAB_OIDC_AUDIENCE:-}"
+      TRIMTAB_OIDC_VIEWER_ROLE: "${TRIMTAB_OIDC_VIEWER_ROLE:-}"
       TRIMTAB_DISABLE_UPDATE_CHECK: "${TRIMTAB_DISABLE_UPDATE_CHECK:-}"
       RUST_LOG: "${RUST_LOG:-trimtab=info}"
     volumes:

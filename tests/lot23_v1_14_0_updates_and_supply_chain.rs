@@ -235,14 +235,14 @@ async fn ui_assets_openapi_rfcs_and_audit_config_are_aligned() {
     assert_eq!(st_oa, StatusCode::OK);
     assert!(oa["paths"]["/v1/system/update-check"]["get"].is_object());
 
-    // RFCs et zéro exception RustSec présents dans le dépôt
+    // RFC-0001 et zéro exception RustSec présents dans le dépôt (RFC-0002 transférée en privé Enterprise/Bridge)
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(root
         .join("docs/rfc/RFC-0001-semver-et-releases.md")
         .is_file());
-    assert!(root
+    assert!(!root
         .join("docs/rfc/RFC-0002-fleet-control-plane.md")
-        .is_file());
+        .exists());
     let audit_toml = std::fs::read_to_string(root.join(".cargo/audit.toml")).expect("audit.toml");
     assert!(
         !audit_toml.contains("RUSTSEC-2024-0449"),

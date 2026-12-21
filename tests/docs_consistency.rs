@@ -111,10 +111,6 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
             "crates/trimtab-sync/Cargo.toml",
             format!("version = \"{version}\""),
         ),
-        (
-            "crates/trimtab-fleet-proto/Cargo.toml",
-            format!("version = \"{version}\""),
-        ),
     ];
 
     for (rel, needle) in expected_files {
@@ -122,6 +118,20 @@ fn deploy_manifests_and_readmes_match_cargo_version() {
         assert!(
             content.contains(&needle),
             "'{rel}' n'est pas aligné sur {tag} (motif attendu : '{needle}')."
+        );
+    }
+
+    // Étanchéité OSS : aucun code propriétaire Bridge/Enterprise dans Trimtab-Community (D026)
+    for forbidden in [
+        "crates/trimtab-fleet-proto",
+        "src/fleet",
+        "src/cli/fleet.rs",
+        "crates/trimtab-sync/src/fleet.rs",
+        "docs/rfc/RFC-0002-fleet-control-plane.md",
+    ] {
+        assert!(
+            !repo_root().join(forbidden).exists(),
+            "artefact propriétaire Bridge/Enterprise interdit dans Trimtab-Community : '{forbidden}'"
         );
     }
 }

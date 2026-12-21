@@ -20,6 +20,8 @@ use crate::config::{resolve_secret_env, RemoteServer};
 
 const OIDC_HTTP_TIMEOUT_SECS: u64 = 10;
 const ASSERTION_TTL_SECS: u64 = 300;
+/// Marge de tolérance anti-dérive d'horloge (Zitadel rejette `iat` dans le futur avec `invalid assertion`).
+const ASSERTION_CLOCK_SKEW_SECS: u64 = 30;
 const DEFAULT_TOKEN_TTL_SECS: u64 = 300;
 const TOKEN_REFRESH_MARGIN_SECS: u64 = 60;
 const DEFAULT_ZITADEL_SCOPES: &str = "openid profile email urn:zitadel:iam:org:project:roles";
@@ -256,11 +258,12 @@ fn sign_zitadel_jwt_assertion(
     header.kid = Some(profile.key_id.trim().to_string());
     header.typ = Some("JWT".to_string());
 
+    let issued_at = now_secs.saturating_sub(ASSERTION_CLOCK_SKEW_SECS);
     let claims = JwtBearerClaims {
         iss: subject.to_string(),
         sub: subject.to_string(),
         aud: issuer.trim().trim_end_matches('/').to_string(),
-        iat: now_secs,
+        iat: issued_at,
         exp: now_secs.saturating_add(ASSERTION_TTL_SECS),
     };
 
