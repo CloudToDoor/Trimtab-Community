@@ -144,7 +144,7 @@ fn personal_bug_report_is_audited_verified_and_documented() {
     assert_eq!(publish.channel, "github_issue");
     assert_eq!(
         publish.gh_command,
-        "gh api --method POST repos/ThibautChoppy/Trimtab/issues --input trimtab-R-0001.json --jq .html_url"
+        "gh api --method POST repos/CloudToDoor/Trimtab-Community/issues --input trimtab-R-0001.json --jq .html_url"
     );
     assert_eq!(publish.input_file, "trimtab-R-0001.json");
     let payload: Value = serde_json::from_str(&publish.input_json).expect("json");
@@ -155,7 +155,7 @@ fn personal_bug_report_is_audited_verified_and_documented() {
     assert_eq!(payload["body"], *body);
     assert_eq!(payload["labels"], json!(["bug", "auto-report"]));
     assert!(publish.web_url.starts_with(
-        "https://github.com/ThibautChoppy/Trimtab/issues/new?template=rapport-automatique.yml&title=%5Bauto%5D%20claim_task"
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/new?template=rapport-automatique.yml&title=%5Bauto%5D%20claim_task"
     ));
     assert!(publish.web_url_prefilled && publish.web_url.contains("&rapport="));
     assert!(!out.auto_published && out.publish_error.is_none());
@@ -273,7 +273,7 @@ fn agent_text_cannot_escape_its_code_block_nor_the_command() {
     let publish = out.publish.expect("publish");
     assert_eq!(
         publish.gh_command,
-        "gh api --method POST repos/ThibautChoppy/Trimtab/issues --input trimtab-R-0001.json --jq .html_url"
+        "gh api --method POST repos/CloudToDoor/Trimtab-Community/issues --input trimtab-R-0001.json --jq .html_url"
     );
     assert!(publish.input_json.is_ascii());
     let payload: Value = serde_json::from_str(&publish.input_json).expect("json");
@@ -319,11 +319,11 @@ fn security_report_never_goes_to_public_issue() {
     assert_eq!(publish.channel, "github_security_advisory");
     assert_eq!(
         publish.gh_command,
-        "gh api --method POST repos/ThibautChoppy/Trimtab/security-advisories/reports --input trimtab-R-0001.json --jq .html_url"
+        "gh api --method POST repos/CloudToDoor/Trimtab-Community/security-advisories/reports --input trimtab-R-0001.json --jq .html_url"
     );
     assert_eq!(
         publish.web_url,
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/new"
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new"
     );
     assert!(!publish.web_url_prefilled && publish.labels.is_empty());
     let payload: Value = serde_json::from_str(&publish.input_json).expect("json");
@@ -332,14 +332,14 @@ fn security_report_never_goes_to_public_issue() {
 
     let id = out.report.id;
     let advisory =
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq";
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh-jmpq";
     for refused in [
-        "https://github.com/ThibautChoppy/Trimtab/issues/12",
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/new",
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh",
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq/../../issues/1",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/12",
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new",
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh",
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh-jmpq/../../issues/1",
         "https://github.com/Autre/Depot/security/advisories/GHSA-2345-cfgh-jmpq",
-        "http://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq",
+        "http://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh-jmpq",
     ] {
         assert!(
             matches!(
@@ -361,16 +361,16 @@ fn issue_url_is_strict_canonical_idempotent_and_never_overwritten() {
     let (_, rep) = engines(LicenseInfo::personal());
     let id = rep.submit(&bot(), draft("bug")).expect("submit").report.id;
     for refused in [
-        "https://github.com/ThibautChoppy/Trimtab/issues/",
-        "https://github.com/ThibautChoppy/Trimtab/issues/0",
-        "https://github.com/ThibautChoppy/Trimtab/issues/12a",
-        "https://github.com/ThibautChoppy/Trimtab/issues/12?x=1",
-        "https://github.com/ThibautChoppy/Trimtab/issues/12#issuecomment-1",
-        "https://github.com/ThibautChoppy/Trimtab/issues/new",
-        "https://github.com/ThibautChoppy/Trimtab/pull/12",
-        "https://github.com/ThibautChoppy/Trimtab-fork/issues/12",
-        "https://github.com.exemple.invalid/ThibautChoppy/Trimtab/issues/12",
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/0",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/12a",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/12?x=1",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/12#issuecomment-1",
+        "https://github.com/CloudToDoor/Trimtab-Community/issues/new",
+        "https://github.com/CloudToDoor/Trimtab-Community/pull/12",
+        "https://github.com/CloudToDoor/Trimtab-Community-fork/issues/12",
+        "https://github.com.exemple.invalid/CloudToDoor/Trimtab-Community/issues/12",
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh-jmpq",
     ] {
         assert!(
             matches!(
@@ -387,7 +387,7 @@ fn issue_url_is_strict_canonical_idempotent_and_never_overwritten() {
         rep.confirm_published(
             &stranger,
             &id,
-            "https://github.com/ThibautChoppy/Trimtab/issues/42"
+            "https://github.com/CloudToDoor/Trimtab-Community/issues/42"
         ),
         Err(ReportError::Forbidden(_))
     ));
@@ -397,10 +397,10 @@ fn issue_url_is_strict_canonical_idempotent_and_never_overwritten() {
         .confirm_published(
             &bot(),
             &id,
-            " https://github.com/thibautchoppy/trimtab/issues/42 ",
+            " https://github.com/cloudtodoor/trimtab-community/issues/42 ",
         )
         .expect("confirm");
-    let canonical = "https://github.com/ThibautChoppy/Trimtab/issues/42";
+    let canonical = "https://github.com/CloudToDoor/Trimtab-Community/issues/42";
     assert_eq!(done.published_url.as_deref(), Some(canonical));
     assert_eq!(done.published_by.as_deref(), Some("bot"));
 
@@ -413,7 +413,7 @@ fn issue_url_is_strict_canonical_idempotent_and_never_overwritten() {
         rep.confirm_published(
             &bot(),
             &id,
-            "https://github.com/ThibautChoppy/Trimtab/issues/43"
+            "https://github.com/CloudToDoor/Trimtab-Community/issues/43"
         ),
         Err(ReportError::Conflict(_))
     ));
@@ -503,7 +503,7 @@ fn rejects_unverified_and_obsolete_version() {
         .confirm_published(
             &bot(),
             &out.report.id,
-            "https://github.com/ThibautChoppy/Trimtab/issues/1"
+            "https://github.com/CloudToDoor/Trimtab-Community/issues/1"
         )
         .is_err());
 
@@ -684,7 +684,7 @@ fn encoders_are_exact() {
 
 #[tokio::test]
 async fn instance_publishes_with_the_users_token_when_one_is_configured() {
-    let issue = "https://github.com/ThibautChoppy/Trimtab/issues/77";
+    let issue = "https://github.com/CloudToDoor/Trimtab-Community/issues/77";
     let (base, received) = mock_github(StatusCode::CREATED, json!({ "html_url": issue })).await;
     let (_, rep) = engines(LicenseInfo::personal());
     let rep = rep.with_publisher(GithubPublisher::for_tests(&base, Some(&fake_token())));
@@ -701,7 +701,7 @@ async fn instance_publishes_with_the_users_token_when_one_is_configured() {
     let seen = received.lock().expect("verrou").clone();
     assert_eq!(seen.len(), 1);
     let request = seen.first().expect("requête");
-    assert_eq!(request.path, "/repos/ThibautChoppy/Trimtab/issues");
+    assert_eq!(request.path, "/repos/CloudToDoor/Trimtab-Community/issues");
     assert_eq!(
         request.body["title"],
         "[auto] claim_task renvoie 500 sur session vide"

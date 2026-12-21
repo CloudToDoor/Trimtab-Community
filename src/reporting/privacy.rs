@@ -1098,7 +1098,7 @@ mod tests {
             "http://localhost:7420/healthz",
             "http://127.0.0.1:7420/mcp",
             "http://qdrant:6333/collections",
-            "https://github.com/ThibautChoppy/Trimtab/issues/12",
+            "https://github.com/CloudToDoor/Trimtab-Community/issues/12",
             "https://raw.githubusercontent.com/o/r/main/x",
             "https://docs.rs/axum/latest",
             "file:///tmp/trimtab-work/x",
@@ -1151,8 +1151,8 @@ mod tests {
             "auteur: Alice <[EMAIL]>, cc [EMAIL]"
         );
         assert_eq!(
-            scrub("git@github.com:ThibautChoppy/Trimtab.git"),
-            "git@github.com:ThibautChoppy/Trimtab.git"
+            scrub("git@github.com:CloudToDoor/Trimtab-Community.git"),
+            "git@github.com:CloudToDoor/Trimtab-Community.git"
         );
         assert_eq!(
             scrub("git@forge.lan:moi/depot.git"),

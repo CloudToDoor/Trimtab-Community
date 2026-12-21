@@ -66,6 +66,15 @@ pub struct RemoteServer {
     /// Nom d'une variable d'environnement (`<VAR>_FILE` résolu en priorité, D010). Jamais de secret en dur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
+    /// Nom d'une variable d'environnement pointant vers une clé JSON Zitadel JWT Profile (`<VAR>_FILE` prioritaire, D010).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_secret_env: Option<String>,
+    /// URL d'émetteur OIDC optionnelle (sinon auto-découverte via `<url>/auth/config`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_issuer: Option<String>,
+    /// Scopes OIDC optionnels (sinon repris depuis `/auth/config` ou défaut Zitadel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_scopes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,9 +220,24 @@ pub fn default_history_path(config_path: &Path) -> PathBuf {
 }
 
 /// Résout un secret selon la règle D010 : `<VAR>_FILE` en priorité puis `<VAR>`.
+/// Accepte également directement un nom de variable se terminant par `_FILE`.
 pub fn resolve_secret_env(var_name: &str) -> Option<String> {
     let trimmed = var_name.trim();
     if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.ends_with("_FILE") {
+        if let Ok(path) = std::env::var(trimmed) {
+            let p = path.trim();
+            if !p.is_empty() {
+                if let Ok(content) = fs::read_to_string(p) {
+                    let secret = content.trim().to_string();
+                    if !secret.is_empty() {
+                        return Some(secret);
+                    }
+                }
+            }
+        }
         return None;
     }
     let file_var = format!("{trimmed}_FILE");
@@ -306,6 +330,22 @@ impl SyncConfig {
             validate_remote_url(&remote.url)?;
             if let Some(env_name) = remote.token_env.as_deref() {
                 validate_env_name(env_name)?;
+            }
+            if let Some(env_name) = remote.oidc_secret_env.as_deref() {
+                validate_env_name(env_name)?;
+            }
+            if let Some(issuer) = remote.oidc_issuer.as_deref() {
+                if !issuer.trim().is_empty() {
+                    validate_remote_url(issuer)?;
+                }
+            }
+            if let Some(scopes) = remote.oidc_scopes.as_deref() {
+                if scopes.len() > 512 || scopes.chars().any(char::is_control) {
+                    return Err(ConfigError::Validation(format!(
+                        "oidc_scopes invalide pour le serveur '{}'",
+                        remote.id
+                    )));
+                }
             }
         }
 

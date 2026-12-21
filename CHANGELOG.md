@@ -2,6 +2,17 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.17.0] — 2026-12-15
+
+### Ajouté & Corrigé — Réalignement `CloudToDoor/Trimtab-Community` & Hotfix terrain `trimtab-sync` (Lot A)
+- **Compagnon poste `trimtab-sync` (`crates/trimtab-sync/`)** :
+  - **Authentification OIDC Zitadel JWT Profile automatique (`src/oidc.rs`)** : prise en charge native du profil JSON Service Account / Application (`urn:ietf:params:oauth:grant-type:jwt-bearer`, signature RS256 100 % Rust pur via `jsonwebtoken` `rust_crypto`, zéro secret dans `config.yaml`, résolution `<VAR>_FILE` prioritaire D010), découverte automatique via `/auth/config` et `.well-known/openid-configuration`, cache mémoire avec marge avant expiration et renouvellement automatique transparent sur `HTTP 401`.
+  - **Démarrage automatique Windows sans UAC (`src/windows.rs`)** : migration de `schtasks.exe /Create /SC ONLOGON` vers la clé registre utilisateur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\TrimtabSyncCompanion` via `reg.exe` (zéro UAC, détection et nettoyage des anciennes tâches planifiées).
+  - **Zéro fenêtre console / zéro flash PowerShell Windows (`src/main.rs`, `src/windows.rs`, `src/git.rs`, `src/tray.rs`, `src/fleet.rs`)** : `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]` tout en préservant les sous-commandes CLI, et `CREATE_NO_WINDOW` (`0x08000000`) sur l'ensemble des sous-processus Windows (`git`, `powershell.exe`, `schtasks.exe`, `reg.exe`, `trimtab`).
+  - **Encodage UTF-8 / OEM CP850 Windows & diagnostics « Bridge & Flotte » (`src/windows.rs`, `src/fleet.rs`, `src/ui/`)** : décodage UTF-8 prioritaire + repli OEM CP850 des sorties Windows (fin des `Accs refus`), et messages explicites dans « Bridge & Flotte » lorsque un serveur `< v1.15.0` répond `HTTP 404` sur `/v1/system/fleet` ou en cas de `HTTP 401`.
+- **Réalignement organisation `CloudToDoor/Trimtab-Community`** :
+  - Mise à jour cohérente des dépôts, workflows de release (`ghcr.io/cloudtodoor/trimtab-community:v1.17.0` et chart Helm OCI `oci://ghcr.io/cloudtodoor/charts/trimtab`), manifests `deploy/{compose,ansible,helm}`, `packs/trimtab/repos.yaml`, `REPORT_REPOSITORY`, `update-check` et documentation publique (`README.md`, `SECURITY.md`, `NOTICE`, `COMMERCIAL-LICENSE.md`, `RFC-0001`).
+
 ## [1.16.0] — 2026-12-15
 
 ### Ajouté — Trimtab Bridge Lot M3 (`trimtab-sync` & alertes proactives de conformité, RFC-0002)

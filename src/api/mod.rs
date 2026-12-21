@@ -288,6 +288,8 @@ pub struct AuthConfigResponse {
     pub oidc_enabled: bool,
     pub issuer_url: Option<String>,
     pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
     pub scopes: String,
     pub role_claim: String,
     pub human_role_value: String,
@@ -875,6 +877,7 @@ async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> 
         oidc_enabled: oidc.enabled,
         issuer_url: oidc.issuer_url.clone(),
         client_id: oidc.client_id.clone(),
+        audience: oidc.audience.clone(),
         scopes: oidc.effective_scopes(),
         role_claim: oidc.role_claim.clone(),
         human_role_value: oidc.human_role_value.clone(),

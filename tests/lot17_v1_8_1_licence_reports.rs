@@ -39,9 +39,9 @@ use trimtab::security::OidcConfig;
 use trimtab::storage::backup::BackupSnapshot;
 use trimtab::storage::Database;
 
-const ISSUE_42: &str = "https://github.com/ThibautChoppy/Trimtab/issues/42";
+const ISSUE_42: &str = "https://github.com/CloudToDoor/Trimtab-Community/issues/42";
 const ADVISORY: &str =
-    "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq";
+    "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/GHSA-2345-cfgh-jmpq";
 const ROLES_CLAIM: &str = "urn:zitadel:iam:org:project:roles";
 
 /// Identité présentée par une requête de test.
@@ -321,7 +321,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     assert_eq!(out["publish"]["must_publish"], true);
     assert_eq!(
         out["publish"]["gh_command"],
-        "gh api --method POST repos/ThibautChoppy/Trimtab/issues --input trimtab-R-0001.json --jq .html_url"
+        "gh api --method POST repos/CloudToDoor/Trimtab-Community/issues --input trimtab-R-0001.json --jq .html_url"
     );
     let body_md = out["report"]["body_markdown"].as_str().expect("body");
     for leaked in ["FAKEfakeFAKE", "JhbGciOiJSUzI1NiJ9", "20.30.40", "camille"] {
@@ -363,7 +363,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         ),
         (
             AGENT,
-            "https://github.com/ThibautChoppy/Trimtab/issues/42/../../pulls",
+            "https://github.com/CloudToDoor/Trimtab-Community/issues/42/../../pulls",
             StatusCode::BAD_REQUEST,
             "invalid_report",
         ),
@@ -404,7 +404,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         Method::POST,
         &published_uri,
         AGENT,
-        Some(json!({ "url": "https://github.com/ThibautChoppy/Trimtab/issues/43" })),
+        Some(json!({ "url": "https://github.com/CloudToDoor/Trimtab-Community/issues/43" })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
@@ -426,7 +426,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     assert_eq!(sec["publish"]["channel"], "github_security_advisory");
     assert_eq!(
         sec["publish"]["web_url"],
-        "https://github.com/ThibautChoppy/Trimtab/security/advisories/new"
+        "https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new"
     );
     let sec_id = sec["report"]["id"].as_str().expect("id");
     let sec_published = format!("/v1/system/reports/{sec_id}/published");
@@ -435,7 +435,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         Method::POST,
         &sec_published,
         AGENT,
-        Some(json!({ "url": "https://github.com/ThibautChoppy/Trimtab/issues/43" })),
+        Some(json!({ "url": "https://github.com/CloudToDoor/Trimtab-Community/issues/43" })),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");

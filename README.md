@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.16.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.16.0"></a>
-  <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.17.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.17.0"></a>
+  <a href="https://github.com/CloudToDoor/Trimtab-Community/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CloudToDoor/Trimtab-Community/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
   <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
-  <a href="https://github.com/ThibautChoppy/Trimtab/discussions"><img src="https://img.shields.io/github/discussions/ThibautChoppy/Trimtab?style=flat-square&label=Discussions&color=8B5CF6&labelColor=0B0B0D" alt="GitHub Discussions"></a>
+  <a href="https://github.com/CloudToDoor/Trimtab-Community/discussions"><img src="https://img.shields.io/github/discussions/CloudToDoor/Trimtab-Community?style=flat-square&label=Discussions&color=8B5CF6&labelColor=0B0B0D" alt="GitHub Discussions"></a>
   <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/par-CloudToDoor.fr-FFFFFF?style=flat-square&labelColor=0B0B0D" alt="Par CloudToDoor"></a>
 </p>
 
@@ -60,7 +60,7 @@
 Seul prérequis : Docker (Desktop ou Engine + Compose).
 
 ```bash
-git clone https://github.com/ThibautChoppy/Trimtab.git && cd Trimtab
+git clone https://github.com/CloudToDoor/Trimtab-Community.git && cd Trimtab-Community
 cp .env.example .env
 docker compose up -d --build
 ```
@@ -474,7 +474,7 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 
 ### J. Trimtab déporté, Vault Git natif, compagnon `trimtab-sync` & notification de mise à jour (V1.12.0 – V1.14.0)
 - **Vault Git natif (`vaults[].git_url`)** : synchronisez directement un dépôt Git de notes Obsidian sans sidecar (`branch`, `token_env` via `*_FILE`, `subdir`, cache SQLite WAL `< 1 ms` et rafraîchissement `?refresh=true`). Initialisation en une commande via `trimtab init --remote <url> --project <id>`.
-- **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/ThibautChoppy/Trimtab/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
+- **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/CloudToDoor/Trimtab-Community/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`, démarrage auto HKCU sans UAC, zéro fenêtre console, renouvellement OIDC Zitadel JWT Profile via `*_FILE`), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
 - **Notification de mise à jour dans l'UI (V1.14.0)** : l'interface consulte `GET /v1/system/update-check` (cache serveur 6 h, zéro requête en environnement *air-gapped* avec `TRIMTAB_DISABLE_UPDATE_CHECK=1`) et affiche une pastille discrète dès qu'une nouvelle version stable est publiée, avec lien direct vers la release et commandes de mise à jour.
 - **Trimtab Bridge — Contrôle de flotte Zero-Trust (Lot M1, V1.15.0, D024/D025)** : enrôlez une instance standalone auprès d'un serveur **Trimtab Bridge** (`trimtab enroll --bridge https://... --token <1-shot>`) ou déployez un *Policy Bundle* Ed25519 statique par MDM (`TRIMTAB_POLICY_BUNDLE_FILE` + `TRIMTAB_BRIDGE_PUBKEY_FILE`) pour filtrer les endpoints HTTP et outils MCP (*policy-wins*), imposer un profil de rigueur minimal, des règles obligatoires, des racines disque autorisées et une licence commerciale signée (`GET /v1/system/fleet`, `trimtab fleet status|keygen|sign-bundle|verify-bundle`).
 - **RFCs & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)) et spécification **Trimtab Bridge** ([`docs/rfc/RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md)).
@@ -558,6 +558,6 @@ Découvrir la démarche et les offres souveraines & professionnelles : **[https:
   - **Payant** pour toute utilisation commerciale, professionnelle, freelance facturée, interne en entreprise ou SaaS : voir [**COMMERCIAL-LICENSE.md**](COMMERCIAL-LICENSE.md) ou contactez-nous via **[cloudtodoor.fr](https://cloudtodoor.fr)**.
 - **Sécurité** : consultez [`SECURITY.md`](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
 - **Contributions** : consultez [`CONTRIBUTING.md`](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
-- **Communauté & Discussions** : questions (Q&A), idées, partage de packs et retours d'expérience sur les [GitHub Discussions](https://github.com/ThibautChoppy/Trimtab/discussions).
-- **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et demandes suivies passent par les [modèles d'issues](https://github.com/ThibautChoppy/Trimtab/issues/new/choose).
+- **Communauté & Discussions** : questions (Q&A), idées, partage de packs et retours d'expérience sur les [GitHub Discussions](https://github.com/CloudToDoor/Trimtab-Community/discussions).
+- **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et demandes suivies passent par les [modèles d'issues](https://github.com/CloudToDoor/Trimtab-Community/issues/new/choose).
 - **Remerciements** : le chart Helm de [`deploy/helm/trimtab`](deploy/helm/trimtab) repose sur le gabarit de chart de **[This-Is-Tobi](https://github.com/this-is-tobi)** ([`this-is-tobi/helm-charts`](https://github.com/this-is-tobi/helm-charts/tree/main/template)), repris fidèlement : merci à lui. Le studio design embarque [OpenPencil](https://github.com/ZSeven-W/openpencil) (MIT).

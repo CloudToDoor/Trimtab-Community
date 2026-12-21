@@ -152,7 +152,9 @@ $timer.Start()
 "#;
 
     rt_handle.block_on(async move {
-        let mut child = Command::new("powershell.exe")
+        let mut cmd = Command::new("powershell.exe");
+        crate::windows::apply_no_window(&mut cmd);
+        let mut child = cmd
             .args([
                 "-NoProfile",
                 "-NonInteractive",

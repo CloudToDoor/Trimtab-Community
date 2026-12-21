@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::config::{
-    default_history_path, load_or_create_config, resolve_secret_env, save_config_atomic,
-    ConfigError, RemoteServer, SyncConfig, SyncTarget, TargetKind,
+    default_history_path, load_or_create_config, save_config_atomic, ConfigError, RemoteServer,
+    SyncConfig, SyncTarget, TargetKind,
 };
 use crate::fleet::{inspect_remote_fleet, FleetAlertLevel, RemoteFleetStatus};
 use crate::git::{inspect_git_status, run_sync_cycle, GitSnapshot, SyncHealth};
+use crate::oidc::OidcTokenCache;
 
 pub const MAX_HISTORY_ITEMS: usize = 200;
 
@@ -111,6 +112,7 @@ pub struct SyncEngine {
     watcher_reload_tx: broadcast::Sender<()>,
     events_tx: broadcast::Sender<SyncEvent>,
     http: reqwest::Client,
+    oidc_cache: OidcTokenCache,
 }
 
 impl SyncEngine {
@@ -148,6 +150,7 @@ impl SyncEngine {
             watcher_reload_tx,
             events_tx,
             http,
+            oidc_cache: OidcTokenCache::new(),
         })
     }
 
@@ -202,7 +205,7 @@ impl SyncEngine {
             .collect();
         let mut results = Vec::with_capacity(selected.len());
         for remote in &selected {
-            let st = inspect_remote_fleet(&self.http, remote).await;
+            let st = inspect_remote_fleet(&self.http, &self.oidc_cache, remote).await;
             if let Ok(mut guard) = self.fleet_statuses.write() {
                 guard.insert(remote.id.clone(), st.clone());
             }
@@ -626,6 +629,7 @@ impl SyncEngine {
     }
 
     pub fn upsert_remote(&self, remote: RemoteServer) -> Result<SyncConfig, ConfigError> {
+        let remote_id = remote.id.clone();
         let cfg = self.mutate_config(|cfg| {
             if let Some(slot) = cfg.remotes.iter_mut().find(|r| r.id == remote.id) {
                 *slot = remote.clone();
@@ -634,6 +638,7 @@ impl SyncEngine {
             }
             Ok(())
         })?;
+        self.oidc_cache.invalidate(&remote_id);
         self.emit(
             "config_updated",
             None,
@@ -658,6 +663,7 @@ impl SyncEngine {
             }
             Ok(())
         })?;
+        self.oidc_cache.invalidate(remote_id);
         if let Ok(mut guard) = self.fleet_statuses.write() {
             guard.remove(remote_id);
         }
@@ -676,17 +682,8 @@ impl SyncEngine {
     ) -> Result<Vec<RemoteDiscoveryProject>, String> {
         let base = remote.url.trim().trim_end_matches('/');
         let url = format!("{base}/v1/projects");
-        let mut req = self
-            .http
-            .get(&url)
-            .header("X-Trimtab-Actor", "trimtab-sync");
-        if let Some(ref env_name) = remote.token_env {
-            if let Some(tok) = resolve_secret_env(env_name) {
-                req = req.bearer_auth(tok);
-            }
-        }
-        let resp = req
-            .send()
+        let resp = self
+            .get_remote_with_oidc_retry(remote, &url, false)
             .await
             .map_err(|e| format!("serveur Trimtab injoignable ({base}) : {e}"))?;
         if !resp.status().is_success() {
@@ -747,24 +744,46 @@ impl SyncEngine {
             url.push_str("&vault_id=");
             url.push_str(vid);
         }
-        let mut req = self
-            .http
-            .get(&url)
-            .header("X-Trimtab-Actor", "trimtab-sync")
-            .header("X-Trimtab-Role", "agent");
-        if let Some(ref env_name) = remote.token_env {
-            if let Some(tok) = resolve_secret_env(env_name) {
-                req = req.bearer_auth(tok);
-            }
-        }
-        let resp = req
-            .send()
+        let resp = self
+            .get_remote_with_oidc_retry(remote, &url, true)
             .await
             .map_err(|e| format!("impossible de notifier {base} : {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
         Ok(format!("cache serveur rafraîchi ({})", remote.name))
+    }
+
+    async fn get_remote_with_oidc_retry(
+        &self,
+        remote: &RemoteServer,
+        url: &str,
+        include_agent_role: bool,
+    ) -> Result<reqwest::Response, String> {
+        let bearer = self.oidc_cache.resolve_bearer(&self.http, remote).await?;
+        let mut req = self.http.get(url).header("X-Trimtab-Actor", "trimtab-sync");
+        if include_agent_role {
+            req = req.header("X-Trimtab-Role", "agent");
+        }
+        if let Some(ref b) = bearer {
+            req = req.bearer_auth(&b.token);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && bearer.as_ref().is_some_and(|b| b.from_oidc_cache)
+        {
+            self.oidc_cache.invalidate(&remote.id);
+            let refreshed = self.oidc_cache.resolve_bearer(&self.http, remote).await?;
+            let mut retry_req = self.http.get(url).header("X-Trimtab-Actor", "trimtab-sync");
+            if include_agent_role {
+                retry_req = retry_req.header("X-Trimtab-Role", "agent");
+            }
+            if let Some(ref b) = refreshed {
+                retry_req = retry_req.bearer_auth(&b.token);
+            }
+            return retry_req.send().await.map_err(|e| e.to_string());
+        }
+        Ok(resp)
     }
 
     /// Démarre en arrière-plan le planificateur périodique + le *file watcher* debouncé.

@@ -9,6 +9,69 @@ use crate::config::{
 };
 
 pub const AUTOSTART_TASK_NAME: &str = "TrimtabSyncCompanion";
+pub const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Applique `CREATE_NO_WINDOW` (`0x08000000`) sur tout sous-processus Windows afin d'éviter
+/// tout flash de fenêtre console (`git.exe`, `powershell.exe`, `schtasks.exe`, `reg.exe`, `trimtab.exe`).
+pub fn apply_no_window(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Table OEM CP850 (0x80..=0xFF) utilisée par les outils console Windows (`reg.exe`, `schtasks.exe`)
+/// sur les postes francophones / Europe occidentale.
+const CP850_HIGH: [char; 128] = [
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ', 'Æ',
+    'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', 'ø', '£', 'Ø', '×', 'ƒ', 'á', 'í', 'ó', 'ú', 'ñ', 'Ñ',
+    'ª', 'º', '¿', '®', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', 'Á', 'Â', 'À', '©',
+    '╣', '║', '╗', '╝', '¢', '¥', '┐', '└', '┴', '┬', '├', '─', '┼', 'ã', 'Ã', '╚', '╔', '╩', '╦',
+    '╠', '═', '╬', '¤', 'ð', 'Ð', 'Ê', 'Ë', 'È', 'ı', 'Í', 'Î', 'Ï', '┘', '┌', '█', '▄', '¦', 'Ì',
+    '▀', 'Ó', 'ß', 'Ô', 'Ò', 'õ', 'Õ', 'µ', 'þ', 'Þ', 'Ú', 'Û', 'Ù', 'ý', 'Ý', '¯', '´',
+    '\u{00AD}', '±', '‗', '¾', '¶', '§', '÷', '¸', '°', '¨', '·', '¹', '³', '²', '■', '\u{00A0}',
+];
+
+/// Décode proprement une sortie stdout/stderr Windows : UTF-8 en priorité (avec retrait du BOM),
+/// puis repli OEM CP850 afin de préserver les accents français (`Accès refusé`, etc.).
+pub fn decode_windows_output(bytes: &[u8]) -> String {
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.trim_start_matches('\u{FEFF}').to_string();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b < 0x80 {
+            out.push(char::from(b));
+        } else {
+            let idx = usize::from(b - 0x80);
+            out.push(CP850_HIGH.get(idx).copied().unwrap_or('\u{FFFD}'));
+        }
+    }
+    out
+}
+
+/// Extrait la valeur `REG_SZ` retournée par `reg.exe query <clé> /v <nom>`.
+pub fn parse_reg_query_value(stdout: &str, value_name: &str) -> Option<String> {
+    let needle = value_name.to_ascii_lowercase();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().starts_with(&needle) {
+            if let Some(pos) = trimmed.find("REG_SZ") {
+                let val = trimmed.get(pos + "REG_SZ".len()..)?.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedWindowsTask {
@@ -287,6 +350,8 @@ pub async fn list_windows_trimtab_tasks(
     #[cfg(windows)]
     {
         let ps = r#"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like '*Trimtab*' }
 $result = foreach ($t in $tasks) {
   $act = $t.Actions | Select-Object -First 1
@@ -302,7 +367,9 @@ $result = foreach ($t in $tasks) {
 }
 if ($result) { $result | ConvertTo-Json -Depth 3 } else { "[]" }
 "#;
-        let out = tokio::process::Command::new("powershell.exe")
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        apply_no_window(&mut cmd);
+        let out = cmd
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -317,10 +384,10 @@ if ($result) { $result | ConvertTo-Json -Depth 3 } else { "[]" }
         if !out.status.success() {
             return Err(format!(
                 "lecture des tâches planifiées en échec : {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                decode_windows_output(&out.stderr).trim()
             ));
         }
-        let mut parsed = parse_scheduled_tasks_json(&String::from_utf8_lossy(&out.stdout));
+        let mut parsed = parse_scheduled_tasks_json(&decode_windows_output(&out.stdout));
         for task in &mut parsed {
             task.already_imported = imported_names
                 .iter()
@@ -347,7 +414,9 @@ pub async fn disable_windows_task(task_name: &str) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let out = tokio::process::Command::new("schtasks.exe")
+        let mut cmd = tokio::process::Command::new("schtasks.exe");
+        apply_no_window(&mut cmd);
+        let out = cmd
             .args(["/Change", "/TN", &clean, "/DISABLE"])
             .output()
             .await
@@ -356,7 +425,7 @@ pub async fn disable_windows_task(task_name: &str) -> Result<(), String> {
             return Err(format!(
                 "échec désactivation tâche '{}' : {}",
                 clean,
-                String::from_utf8_lossy(&out.stderr).trim()
+                decode_windows_output(&out.stderr).trim()
             ));
         }
         Ok(())
@@ -379,7 +448,9 @@ pub async fn delete_windows_task(task_name: &str) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let out = tokio::process::Command::new("schtasks.exe")
+        let mut cmd = tokio::process::Command::new("schtasks.exe");
+        apply_no_window(&mut cmd);
+        let out = cmd
             .args(["/Delete", "/TN", &clean, "/F"])
             .output()
             .await
@@ -388,14 +459,15 @@ pub async fn delete_windows_task(task_name: &str) -> Result<(), String> {
             return Err(format!(
                 "échec suppression tâche '{}' : {}",
                 clean,
-                String::from_utf8_lossy(&out.stderr).trim()
+                decode_windows_output(&out.stderr).trim()
             ));
         }
         Ok(())
     }
 }
 
-/// Vérifie l'état du démarrage automatique unique `TrimtabSyncCompanion`.
+/// Vérifie l'état du démarrage automatique unique `TrimtabSyncCompanion` via la clé registre
+/// utilisateur `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (sans élévation UAC).
 pub async fn get_autostart_status() -> AutostartStatus {
     #[cfg(not(windows))]
     {
@@ -408,25 +480,56 @@ pub async fn get_autostart_status() -> AutostartStatus {
     }
     #[cfg(windows)]
     {
-        let out = tokio::process::Command::new("schtasks.exe")
-            .args(["/Query", "/TN", AUTOSTART_TASK_NAME])
+        let mut cmd = tokio::process::Command::new("reg.exe");
+        apply_no_window(&mut cmd);
+        let out = cmd
+            .args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_TASK_NAME])
             .output()
             .await;
-        let enabled = matches!(out, Ok(ref o) if o.status.success());
+        let (enabled, reg_value) = match out {
+            Ok(ref o) if o.status.success() => {
+                let stdout = decode_windows_output(&o.stdout);
+                (true, parse_reg_query_value(&stdout, AUTOSTART_TASK_NAME))
+            }
+            _ => (false, None),
+        };
+        let detail = if enabled {
+            if let Some(val) = reg_value {
+                format!(
+                    "Actif via registre utilisateur ({AUTOSTART_REG_KEY}\\{AUTOSTART_TASK_NAME}, sans UAC) : {val}"
+                )
+            } else {
+                format!(
+                    "Actif via registre utilisateur ({AUTOSTART_REG_KEY}\\{AUTOSTART_TASK_NAME}, sans UAC)."
+                )
+            }
+        } else {
+            let mut legacy_cmd = tokio::process::Command::new("schtasks.exe");
+            apply_no_window(&mut legacy_cmd);
+            let legacy_present = matches!(
+                legacy_cmd
+                    .args(["/Query", "/TN", AUTOSTART_TASK_NAME])
+                    .output()
+                    .await,
+                Ok(ref o) if o.status.success()
+            );
+            if legacy_present {
+                "Ancienne tâche planifiée TrimtabSyncCompanion détectée — activez pour migrer vers la clé registre utilisateur HKCU (sans UAC).".to_string()
+            } else {
+                "Non activé — activez pour lancer trimtab-sync automatiquement à l'ouverture de session (registre utilisateur HKCU, sans UAC).".to_string()
+            }
+        };
         AutostartStatus {
             supported: true,
             enabled,
             task_name: AUTOSTART_TASK_NAME.to_string(),
-            detail: if enabled {
-                "Une seule tâche d'ouverture de session Windows lance trimtab-sync en barre des tâches.".to_string()
-            } else {
-                "Non activé — activez pour remplacer définitivement les tâches planifiées par projet.".to_string()
-            },
+            detail,
         }
     }
 }
 
-/// Active ou désactive le démarrage automatique unique de `trimtab-sync.exe` à l'ouverture de session Windows.
+/// Active ou désactive le démarrage automatique unique de `trimtab-sync.exe` à l'ouverture de
+/// session Windows via la clé registre utilisateur `HKCU\...\Run\TrimtabSyncCompanion` (zéro UAC).
 pub async fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, String> {
     #[cfg(not(windows))]
     {
@@ -439,42 +542,73 @@ pub async fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, Str
             let exe = std::env::current_exe()
                 .map_err(|e| format!("impossible de localiser l'exécutable courant : {e}"))?;
             let exe_str = exe.display().to_string();
-            let tr = format!("\"{exe_str}\"");
-            let out = tokio::process::Command::new("schtasks.exe")
+            let reg_val = format!("\"{exe_str}\"");
+            let mut cmd = tokio::process::Command::new("reg.exe");
+            apply_no_window(&mut cmd);
+            let out = cmd
                 .args([
-                    "/Create",
-                    "/TN",
+                    "add",
+                    AUTOSTART_REG_KEY,
+                    "/v",
                     AUTOSTART_TASK_NAME,
-                    "/SC",
-                    "ONLOGON",
-                    "/RL",
-                    "LIMITED",
-                    "/TR",
-                    &tr,
-                    "/F",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &reg_val,
+                    "/f",
                 ])
                 .output()
                 .await
-                .map_err(|e| format!("impossible de lancer schtasks : {e}"))?;
+                .map_err(|e| format!("impossible de lancer reg.exe : {e}"))?;
             if !out.status.success() {
+                let err_txt = decode_windows_output(&out.stderr);
+                let detail = if err_txt.trim().is_empty() {
+                    decode_windows_output(&out.stdout)
+                } else {
+                    err_txt
+                };
                 return Err(format!(
                     "échec activation démarrage auto : {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    detail.trim()
                 ));
             }
+            // Nettoyage best-effort d'une éventuelle ancienne tâche planifiée TrimtabSyncCompanion
+            let mut cleanup = tokio::process::Command::new("schtasks.exe");
+            apply_no_window(&mut cleanup);
+            let _ = cleanup
+                .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+                .output()
+                .await;
         } else {
             let current = get_autostart_status().await;
             if current.enabled {
-                let out = tokio::process::Command::new("schtasks.exe")
-                    .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+                let mut cmd = tokio::process::Command::new("reg.exe");
+                apply_no_window(&mut cmd);
+                let out = cmd
+                    .args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_TASK_NAME, "/f"])
                     .output()
                     .await
-                    .map_err(|e| format!("impossible de lancer schtasks : {e}"))?;
+                    .map_err(|e| format!("impossible de lancer reg.exe : {e}"))?;
                 if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    return Err(format!("échec désactivation démarrage auto : {stderr}"));
+                    let err_txt = decode_windows_output(&out.stderr);
+                    let detail = if err_txt.trim().is_empty() {
+                        decode_windows_output(&out.stdout)
+                    } else {
+                        err_txt
+                    };
+                    return Err(format!(
+                        "échec désactivation démarrage auto : {}",
+                        detail.trim()
+                    ));
                 }
             }
+            // Nettoyage best-effort d'une éventuelle ancienne tâche planifiée TrimtabSyncCompanion
+            let mut cleanup = tokio::process::Command::new("schtasks.exe");
+            apply_no_window(&mut cleanup);
+            let _ = cleanup
+                .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+                .output()
+                .await;
         }
         Ok(get_autostart_status().await)
     }
@@ -565,6 +699,29 @@ git --git-dir='C:\Users\Thibaut\.trimtab-vault-git\chalet.git' --work-tree='C:\U
         assert_eq!(
             tasks[0].script_path.as_deref(),
             Some(r"C:\Users\Thibaut\.trimtab-vault-git\sync-chalet.ps1")
+        );
+    }
+
+    #[test]
+    fn decodes_windows_cp850_french_errors_and_parses_reg_query() {
+        // "ERREUR : Accès refusé." encodé en OEM CP850 (0x8A = è, 0x82 = é)
+        let cp850_bytes = b"ERREUR : Acc\x8as refus\x82.";
+        assert_eq!(decode_windows_output(cp850_bytes), "ERREUR : Accès refusé.");
+
+        // UTF-8 avec BOM préservé proprement
+        let utf8_bom = "\u{FEFF}Accès refusé — clé introuvable".as_bytes();
+        assert_eq!(
+            decode_windows_output(utf8_bom),
+            "Accès refusé — clé introuvable"
+        );
+
+        let reg_out = r#"
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
+    TrimtabSyncCompanion    REG_SZ    "D:\Outils\trimtab-sync-windows-x86_64.exe"
+"#;
+        assert_eq!(
+            parse_reg_query_value(reg_out, AUTOSTART_TASK_NAME).as_deref(),
+            Some(r#""D:\Outils\trimtab-sync-windows-x86_64.exe""#)
         );
     }
 }

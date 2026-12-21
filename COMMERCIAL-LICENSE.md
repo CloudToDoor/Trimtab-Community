@@ -26,7 +26,7 @@ Une licence commerciale payante est obligatoire dès que Trimtab est utilisé da
 Pour demander un devis, une licence commerciale par siège / entreprise ou un contrat de support :
 - **Titulaire des droits** : Thibaut CHOPPY — [**CloudToDoor**](https://cloudtodoor.fr)
 - **Site officiel** : <https://cloudtodoor.fr>
-- **Dépôt officiel** : <https://github.com/ThibautChoppy/Trimtab>
+- **Dépôt officiel** : <https://github.com/CloudToDoor/Trimtab-Community>
 - **Contact** : via [**cloudtodoor.fr**](https://cloudtodoor.fr) ou le profil GitHub [`@ThibautChoppy`](https://github.com/ThibautChoppy).
 
 ---

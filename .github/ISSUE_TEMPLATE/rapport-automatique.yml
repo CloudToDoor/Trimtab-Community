@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Ce formulaire reçoit les rapports que Trimtab prépare lui-même (outil `report_trimtab_issue`). Le rapport arrive pré-rempli : secrets, adresses IP, noms d'hôte, e-mails et comptes y sont déjà masqués. **Relisez-le avant d'envoyer** et ne publiez jamais une faille ici — utilisez le [signalement privé](https://github.com/ThibautChoppy/Trimtab/security/advisories/new).
+        Ce formulaire reçoit les rapports que Trimtab prépare lui-même (outil `report_trimtab_issue`). Le rapport arrive pré-rempli : secrets, adresses IP, noms d'hôte, e-mails et comptes y sont déjà masqués. **Relisez-le avant d'envoyer** et ne publiez jamais une faille ici — utilisez le [signalement privé](https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new).
   - type: textarea
     id: rapport
     attributes:

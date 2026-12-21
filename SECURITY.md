@@ -6,15 +6,15 @@ Les correctifs de sécurité sont publiés sur la branche principale (`main`) et
 
 | Version | Support sécurité |
 |---|---|
-| `1.16.x` | Oui |
-| `< 1.16.0` | Non |
+| `1.17.x` | Oui |
+| `< 1.17.0` | Non |
 
 ## Signaler une vulnérabilité
 
 **Merci de ne jamais ouvrir d'issue publique** pour signaler une faille de sécurité (notamment sur l'authentification OIDC/JWKS, l'isolation multi-projets, le confinement disque Vault/Design, la réplication Git ou l'exécution distante Zero Trust `exec_run`).
 
 Pour un signalement confidentiel :
-1. Utilisez l'onglet **Security → Advisories → Report a vulnerability** du dépôt GitHub (`https://github.com/ThibautChoppy/Trimtab/security/advisories/new`).
+1. Utilisez l'onglet **Security → Advisories → Report a vulnerability** du dépôt GitHub (`https://github.com/CloudToDoor/Trimtab-Community/security/advisories/new`).
 2. Fournissez si possible :
    - la version de Trimtab (`trimtab --version` ou `/healthz`) et le mode d'authentification (local ou OIDC) ;
    - les étapes minimales de reproduction ;

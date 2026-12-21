@@ -5,7 +5,7 @@ body:
     attributes:
       value: |
         Espace ouvert pour proposer et affiner une idée d'évolution avant d'ouvrir une issue ou une Pull Request.
-        Merci de respecter le [`CODE_OF_CONDUCT.md`](https://github.com/ThibautChoppy/Trimtab/blob/main/CODE_OF_CONDUCT.md) et de ne publier aucun secret.
+        Merci de respecter le [`CODE_OF_CONDUCT.md`](https://github.com/CloudToDoor/Trimtab-Community/blob/main/CODE_OF_CONDUCT.md) et de ne publier aucun secret.
   - type: dropdown
     id: area
     attributes:
