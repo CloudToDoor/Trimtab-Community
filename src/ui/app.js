@@ -119,7 +119,7 @@ const PROFILE_LABEL = {
   doc: "doc",
   pilotage: "pilotage"
 };
-const ROLE_LABEL = { human: "humain", agent: "agent" };
+const ROLE_LABEL = { human: "humain", agent: "agent", viewer: "lecture seule" };
 const GATE_STATUS_LABEL = { passed: "validée", failed: "en échec", pending: "en attente" };
 
 /** Libellé affiché d'un profil de rigueur (l'identifiant du protocole reste `leger`). */
@@ -655,6 +655,8 @@ function extractRolePreview(claims, cfg) {
     if (val && typeof val === "object") return Object.keys(val).some(k => k.trim().toLowerCase() === t);
     return false;
   };
+  const viewerRole = String(cfg.viewer_role_value || "viewer").trim();
+  if (viewerRole && has(viewerRole)) return "viewer";
   return has(cfg.human_role_value || "human") && !has(cfg.agent_role_value || "agent") ? "human" : "agent";
 }
 
@@ -742,7 +744,12 @@ function updateOidcUiState(reasonMsg = "") {
   if (ident.email && ident.email !== readableName) tipParts.push(ident.email);
   tipParts.push(`Rôle : ${roleLabel(ident.role)}`);
   badge.title = tipParts.filter(Boolean).join(" • ");
-  badge.className = ident.role === "human" ? "badge ok oidc-user-badge" : "badge accent oidc-user-badge";
+  badge.className = ident.role === "human"
+    ? "badge ok oidc-user-badge"
+    : ident.role === "viewer"
+      ? "badge oidc-user-badge"
+      : "badge accent oidc-user-badge";
+  document.body.classList.toggle("role-viewer", ident.role === "viewer");
   badge.style.display = "inline-block";
 }
 
@@ -751,6 +758,7 @@ function clearOidcSession(reasonMsg = "") {
   state.oidcToken = "";
   state.oidcIdToken = "";
   state.oidcIdentity = null;
+  document.body.classList.remove("role-viewer");
   Object.values(OIDC_KEYS).forEach(k => sessionStorage.removeItem(k));
   if ($("bearerInput")) $("bearerInput").value = "";
   updateOidcUiState(reasonMsg);

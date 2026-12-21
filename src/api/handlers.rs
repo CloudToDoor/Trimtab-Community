@@ -311,9 +311,6 @@ pub async fn create_task(
     Json(body): Json<CreateTaskBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    if let Err(denial) = state.fleet.check_task_profile(body.profile.as_str()) {
-        return Err(crate::api::system_handlers::fleet_denial_response(denial));
-    }
     let task = state
         .engine
         .create_task(
@@ -376,7 +373,6 @@ pub async fn get_task_context(
         )
         .await;
     state.reporting.inject_obligations(&mut packet);
-    state.fleet.inject_mandatory_rules(&mut packet);
     if q.include_advisor {
         let report = if packet.task.state == TaskState::Suspendue
             || packet.task.state == TaskState::EnAttenteUtilisateur
@@ -416,6 +412,7 @@ pub async fn claim_task(
             ))
         })?;
     let actor = with_optional_session(base_actor, Some(&session_id));
+    let scoped_session_id = actor.session_id.clone().unwrap_or(session_id);
     let task = state
         .engine
         .claim_task(
@@ -424,7 +421,7 @@ pub async fn claim_task(
                 project_id: project_id.clone(),
                 task_id,
                 expected_version: body.expected_version,
-                session_id,
+                session_id: scoped_session_id,
                 takeover: body.takeover,
                 takeover_reason: body.takeover_reason,
             },

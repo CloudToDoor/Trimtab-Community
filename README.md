@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.17.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.17.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.18.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.18.0"></a>
   <a href="https://github.com/CloudToDoor/Trimtab-Community/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CloudToDoor/Trimtab-Community/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
   <img src="https://img.shields.io/badge/MCP-48%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 48 outils">
@@ -98,6 +98,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | **9. Déploiements from scratch durcis (V1.10.0)** | Trois chemins prêts à l'emploi et rejoués en CI ([`deploy/`](deploy/README.md)) : Docker Compose local sans compilation, rôle Ansible distant (HTTPS Caddy optionnel + sauvegarde systemd) et chart Helm Kubernetes (PSA `restricted`, NetworkPolicies), avec image `ghcr.io` (SBOM + provenance) et chart OCI. |
 | **10. Sobriété MCP, cycle de vie étendu, packs à chaud & onboarding (V1.11.0 / V1.11.1)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP`, `trimtab reload-packs`, et **kit complet d'onboarding projet** (Bootstrap v2 Tour 0, pré-prompt IA, scripts Bash/PowerShell `--git-dir` hors cloud + Compose `git-sync` distant, prompt **Check Total / Preflight**). |
 | **11. Vault Git natif, `trimtab init --remote`, annotations MCP & ergonomie (V1.12.0)** | **Vaults Obsidian Git natifs** dans `pack.yaml` (`vaults[].git_url`, `branch`, `token_env` via `*_FILE`, `subdir`, clones éphémères `EphemeralWorkspace` + cache SQLite WAL `<1 ms`, `refresh=true`, indexation Qdrant sans sidecar `git-sync`), **CLI `trimtab init --remote <url>`** (bootstrap dépôt code, vault `--git-dir` hors cloud, pack YAML et scripts sync), **`ToolAnnotations` MCP explicites sur les 48 outils**, **projet par défaut configurable** + noms humains lisibles + écran de connexion épuré, et **résolution automatique du nœud racine** dans `design_screenshot`. |
+| **12. Rôle OIDC `viewer` lecture seule & socle OSS assaini (V1.18.0)** | Rôle OIDC strict **`viewer`** (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`) : accès complet en lecture sur l'UI, l'API et le MCP (`readOnlyHint: true` filtré sur `tools/list` et `tools/call`), `HTTP 403` sur toute mutation ; alignement du scoping OIDC `sub:` sur `claim_task` ; marge anti-dérive d'horloge `trimtab-sync` Zitadel ; édition publique **Trimtab-Community** 100 % agnostique et étanche (retrait complet du code propriétaire Bridge/Enterprise). |
 | **12. Compagnon local `trimtab-sync` (V1.13.0, D022)** | **1 seul binaire léger Rust (`trimtab-sync`)** remplaçant toutes les tâches planifiées Windows en usage Trimtab déporté : icône **System Tray Windows** + 1 seule entrée au démarrage de session, **UI Web locale Apple HIG** (`127.0.0.1:7421`, 0 CDN, temps réel SSE, défense CSRF/Host/Origin), gestion unifiée des **Vaults Obsidian (`--git-dir` hors cloud) et dépôts Git code** (*file watcher* debouncé + intervalle réglable + zéro force-push D013), **migration 1-clic** des anciennes tâches `TrimtabVaultSync-*`, et notification `?refresh=true` vers le serveur Trimtab distant. Binaires `.exe` Windows et Linux publiés dans les GitHub Releases. |
 
 ---
@@ -355,8 +356,8 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
 <a id="recettes-pretes-a-copier"></a>
 ## Recettes prêtes à copier
 
-### A. Activer l'authentification OIDC / Zitadel (Web PKCE + rôles `human`/`agent`)
-1. Dans **Zitadel** (ou Keycloak / tout IdP OIDC standard), créez un projet avec les rôles `human` et `agent`, et une application **User Agent (PKCE)** :
+### A. Activer l'authentification OIDC / Zitadel (Web PKCE + rôles `human`/`agent`/`viewer`)
+1. Dans **Zitadel** (ou Keycloak / tout IdP OIDC standard), créez un projet avec les rôles `human`, `agent` et (optionnellement) `viewer` (lecture seule stricte), et une application **User Agent (PKCE)** :
    - **Redirect URI** : `https://<votre-trimtab>/auth/callback` (ou `http://127.0.0.1:7420/auth/callback` en local)
    - Activez **Access Token JWT** et l'inclusion des rôles (`urn:zitadel:iam:org:project:roles`).
 2. Dans `.env` :
@@ -366,6 +367,7 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
    TRIMTAB_OIDC_ROLE_CLAIM=urn:zitadel:iam:org:project:roles
    TRIMTAB_OIDC_HUMAN_ROLE=human
    TRIMTAB_OIDC_AGENT_ROLE=agent
+   TRIMTAB_OIDC_VIEWER_ROLE=viewer
    ```
 3. Redémarrez (`docker compose up -d`) et vérifiez avec `.\trimtab.cmd doctor`.
    - L'UI bascule automatiquement sur **« Se connecter (OIDC PKCE) »** et l'option CLI `--as-human` en écriture SQLite directe est verrouillée automatiquement.
@@ -472,12 +474,12 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 - **Cycle de vie complet** : reprise auditée d'une tâche à session morte (`claim_task` avec `takeover: true`, `takeover_reason` et `expected_version`), refus d'attente utilisateur (`reject_wait` / statut `rejected` exposé dans `recent_wait_outcomes`), clôture propre d'un doublon ou d'une annulation (`cancel_task` / état terminal `annulee` avec `close_reason` et `duplicate_of`), et profils déclaratifs extensibles dans `protocols.yaml` (avec `doc` et `pilotage` intégrés).
 - **Packs rechargeables à chaud (`human` uniquement, D010)** : `POST /v1/admin/packs/reload?dry_run=true` avec diff SHA-256, signal `SIGHUP` (Unix), CLI `trimtab reload-packs`, mode **overlay éditable** (`POST .../pack/promote-overlay` / `DELETE .../pack/overlay`) sans modifier `/config/packs:ro`, endpoints granulaires `GET/PUT .../pack/files/{file}`, et **import direct `.yaml` / dossier `pack/`** dans l'UI Projets & Setup (`POST /v1/admin/projects/parse-yaml`) avec validation live et contrôle zéro-secret D010.
 
-### J. Trimtab déporté, Vault Git natif, compagnon `trimtab-sync` & notification de mise à jour (V1.12.0 – V1.14.0)
+### J. Trimtab déporté, Vault Git natif, compagnon `trimtab-sync`, rôle `viewer` & gouvernance SemVer (V1.12.0 – V1.18.0)
 - **Vault Git natif (`vaults[].git_url`)** : synchronisez directement un dépôt Git de notes Obsidian sans sidecar (`branch`, `token_env` via `*_FILE`, `subdir`, cache SQLite WAL `< 1 ms` et rafraîchissement `?refresh=true`). Initialisation en une commande via `trimtab init --remote <url> --project <id>`.
-- **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/CloudToDoor/Trimtab-Community/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`, démarrage auto HKCU sans UAC, zéro fenêtre console, renouvellement OIDC Zitadel JWT Profile via `*_FILE`), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
+- **Compagnon poste `trimtab-sync`** : téléchargez `trimtab-sync-windows-x86_64.exe` (ou `trimtab-sync-linux-x86_64`) depuis les [GitHub Releases](https://github.com/CloudToDoor/Trimtab-Community/releases/latest) pour piloter vos vaults `--git-dir` et dépôts Git en System Tray + UI locale (`http://127.0.0.1:7421/`, démarrage auto HKCU sans UAC, zéro fenêtre console, renouvellement OIDC Zitadel JWT Profile via `*_FILE` avec tolérance de dérive d'horloge), migrer vos anciennes tâches Windows `TrimtabVaultSync-*` en 1 clic et notifier automatiquement votre Trimtab distant.
 - **Notification de mise à jour dans l'UI (V1.14.0)** : l'interface consulte `GET /v1/system/update-check` (cache serveur 6 h, zéro requête en environnement *air-gapped* avec `TRIMTAB_DISABLE_UPDATE_CHECK=1`) et affiche une pastille discrète dès qu'une nouvelle version stable est publiée, avec lien direct vers la release et commandes de mise à jour.
-- **Trimtab Bridge — Contrôle de flotte Zero-Trust (Lot M1, V1.15.0, D024/D025)** : enrôlez une instance standalone auprès d'un serveur **Trimtab Bridge** (`trimtab enroll --bridge https://... --token <1-shot>`) ou déployez un *Policy Bundle* Ed25519 statique par MDM (`TRIMTAB_POLICY_BUNDLE_FILE` + `TRIMTAB_BRIDGE_PUBKEY_FILE`) pour filtrer les endpoints HTTP et outils MCP (*policy-wins*), imposer un profil de rigueur minimal, des règles obligatoires, des racines disque autorisées et une licence commerciale signée (`GET /v1/system/fleet`, `trimtab fleet status|keygen|sign-bundle|verify-bundle`).
-- **RFCs & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)) et spécification **Trimtab Bridge** ([`docs/rfc/RFC-0002-fleet-control-plane.md`](docs/rfc/RFC-0002-fleet-control-plane.md)).
+- **Rôle OIDC `viewer` lecture seule strict (V1.18.0)** : attribuez le rôle `viewer` (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`) pour consulter le poste de pilotage, l'API et les outils MCP en lecture seule (`readOnlyHint: true`) sans pouvoir créer, modifier, réindexer, exécuter ou administrer (`HTTP 403 Forbidden`, principe de moindre privilège).
+- **RFC & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)). Les fonctions commerciales de contrôle de flotte et d'observabilité temps réel sont développées dans des dépôts privés dédiés de l'écosystème CloudToDoor.
 
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>

@@ -6,7 +6,6 @@ pub mod config;
 pub mod design;
 pub mod domain;
 pub mod exec;
-pub mod fleet;
 pub mod forge;
 pub mod inference;
 pub mod licensing;

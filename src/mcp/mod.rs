@@ -56,20 +56,26 @@ pub async fn handle_mcp_http(
                     combined.push_str("\n\n");
                     combined.push_str(&report_text);
                 }
-                if let Some(fleet_text) = state.fleet.mcp_instructions() {
-                    combined.push_str("\n\n");
-                    combined.push_str(&fleet_text);
+                if actor.role.is_read_only() {
+                    combined.push_str("\n\nSession en lecture seule (rôle OIDC 'viewer', D027) : seuls les outils marqués readOnlyHint=true sont accessibles ; toute mutation est refusée.");
                 }
                 obj.insert("instructions".to_string(), json!(combined));
             }
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
         "notifications/initialized" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "tools": state.fleet.filter_mcp_catalog(tools_catalog()) }
-        }),
+        "tools/list" => {
+            let catalog = if actor.role.is_read_only() {
+                filter_read_only_mcp_catalog(tools_catalog())
+            } else {
+                tools_catalog()
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": catalog }
+            })
+        }
         "tools/call" => dispatch_tool_call(&state, &actor, id, &req.params).await,
         _ => json!({
             "jsonrpc": "2.0",
@@ -90,16 +96,19 @@ async fn dispatch_tool_call(
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return rpc_error(id, -32602, "champ 'name' manquant dans tools/call");
     };
-    if let Err(denial) = state
-        .fleet
-        .check_mcp_tool(name, is_mcp_tool_read_only(name))
-    {
+    if actor.role.is_read_only() && !is_mcp_tool_read_only(name) {
         return json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
                 "isError": true,
-                "content": [{ "type": "text", "text": format!("{}: {}", denial.code, denial.message) }]
+                "content": [{
+                    "type": "text",
+                    "text": format!(
+                        "forbidden: le rôle 'viewer' est en lecture seule stricte (outil MCP '{}' refusé, D027)",
+                        name
+                    )
+                }]
             }
         });
     }
@@ -126,6 +135,25 @@ async fn dispatch_tool_call(
             }
         }),
     }
+}
+
+/// Filtre le catalogue MCP pour ne conserver que les outils en lecture seule (`readOnlyHint=true`)
+/// lorsque l'acteur authentifié porte le rôle `viewer` (D027 / D443).
+fn filter_read_only_mcp_catalog(catalog: Value) -> Value {
+    let Some(items) = catalog.as_array() else {
+        return Value::Array(Vec::new());
+    };
+    let filtered: Vec<Value> = items
+        .iter()
+        .filter(|tool| {
+            tool.get("annotations")
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    Value::Array(filtered)
 }
 
 /// Lit `annotations.readOnlyHint` depuis le catalogue MCP canonique (zéro dérive possible).
@@ -217,7 +245,6 @@ async fn execute_tool(
                 .enrich_task_context_with(&mut packet, opts)
                 .await;
             state.reporting.inject_obligations(&mut packet);
-            state.fleet.inject_mandatory_rules(&mut packet);
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
@@ -705,9 +732,6 @@ fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Res
     let profile = opt_str(args, "profile")
         .and_then(RigourProfile::from_str_slug)
         .unwrap_or(RigourProfile::Standard);
-    if let Err(denial) = state.fleet.check_task_profile(profile.as_str()) {
-        return Err(format!("{}: {}", denial.code, denial.message));
-    }
     let task = state
         .engine
         .create_task(
@@ -737,22 +761,15 @@ fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Res
 
 fn tool_claim_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
     let project_id = req_str(args, "project_id")?.to_string();
-    let session_id = opt_str(args, "session_id")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| actor.session_id.clone())
-        .ok_or_else(|| {
-            "argument requis manquant ou vide : 'session_id' (ou en-tête X-Trimtab-Session)"
-                .to_string()
-        })?;
+    let eff = effective_actor(actor, args);
+    let session_id = eff.session_id.clone().ok_or_else(|| {
+        "argument requis manquant ou vide : 'session_id' (ou en-tête X-Trimtab-Session)".to_string()
+    })?;
     let takeover = args
         .get("takeover")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let takeover_reason = opt_str(args, "takeover_reason").map(str::to_string);
-    let mut eff = actor.clone();
-    eff.session_id = Some(session_id.clone());
     let task = state
         .engine
         .claim_task(

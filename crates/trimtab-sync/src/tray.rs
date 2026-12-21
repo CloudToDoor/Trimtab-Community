@@ -119,17 +119,9 @@ $timer.Add_Tick({
     $script:consecutiveFailures = 0
     $script:globalPaused = [bool]$h.global_paused
     $miPause.Text = if ($script:globalPaused) { 'Reprendre la synchronisation' } else { 'Mettre en pause globale' }
-    if ($h.alerts_count -gt 0 -or $h.fleet_alert_level -eq 'critical') {
+    if ($h.alerts_count -gt 0) {
       $notify.Icon = $iconAlert
-      if ($h.fleet_alert_level -eq 'critical' -and $h.fleet_alert_summary) {
-        $notify.Text = Limit-TrayText ("Trimtab Bridge — " + $h.fleet_alert_summary)
-      } else {
-        $notify.Text = Limit-TrayText ("Trimtab Sync — $($h.alerts_count) alerte(s)")
-      }
-    } elseif ($h.fleet_alerts_count -gt 0) {
-      $notify.Icon = $iconWarn
-      $msg = if ($h.fleet_alert_summary) { "Trimtab Bridge — " + $h.fleet_alert_summary } else { "Trimtab Bridge — $($h.fleet_alerts_count) alerte(s)" }
-      $notify.Text = Limit-TrayText $msg
+      $notify.Text = Limit-TrayText ("Trimtab Sync — $($h.alerts_count) alerte(s)")
     } elseif ($script:globalPaused) {
       $notify.Icon = $iconPaused
       $notify.Text = 'Trimtab Sync — En pause globale'

@@ -3,7 +3,6 @@ pub mod backup;
 pub mod bootstrap;
 pub mod design;
 pub mod doctor;
-pub mod fleet;
 pub mod forge;
 pub mod graph;
 pub mod handlers;
@@ -26,7 +25,6 @@ use crate::cli::advisor::{handle_advisor_cmd, AdvisorSubcommand};
 use crate::cli::backup::{handle_backup_cmd, handle_restore_cmd, BackupArgs, RestoreArgs};
 use crate::cli::design::{handle_design_cmd, DesignSubcommand};
 use crate::cli::doctor::{handle_doctor_cmd, DoctorArgs};
-use crate::cli::fleet::{handle_enroll_cmd, handle_fleet_cmd, EnrollArgs, FleetSubcommand};
 use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
 use crate::cli::handlers::{
@@ -42,8 +40,6 @@ use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
 use crate::design::DesignEngine;
 use crate::domain::{ActorContext, ProtocolEngine};
-use crate::fleet::client::spawn_bridge_sync_worker;
-use crate::fleet::FleetEngine;
 use crate::forge::{spawn_replication_worker, ForgeEngine};
 use crate::licensing::{flags, license_from_env, LicenseStatus};
 use crate::pack::{PackRegistry, PackStore};
@@ -108,6 +104,10 @@ pub struct Cli {
 
     #[arg(long, env = "TRIMTAB_OIDC_AGENT_ROLE", default_value = "agent")]
     pub oidc_agent_role: String,
+
+    /// Valeur du rôle OIDC en lecture seule stricte (D027 / D443).
+    #[arg(long, env = "TRIMTAB_OIDC_VIEWER_ROLE", default_value = "viewer")]
+    pub oidc_viewer_role: String,
 
     /// Claim OIDC listant les groupes de l'utilisateur (V1.8.1).
     #[arg(long, env = "TRIMTAB_OIDC_GROUPS_CLAIM", default_value = "groups")]
@@ -221,13 +221,6 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Enrôle cette instance standalone auprès d'un serveur Trimtab Bridge (RFC-0002, D024).
-    Enroll(EnrollArgs),
-    /// Inspecte l'état Trimtab Bridge ou génère/signe/vérifie un Policy Bundle Ed25519 (RFC-0002).
-    Fleet {
-        #[command(subcommand)]
-        sub: FleetSubcommand,
-    },
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +270,7 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             role_claim: cli.oidc_role_claim,
             human_role_value: cli.oidc_human_role,
             agent_role_value: cli.oidc_agent_role,
+            viewer_role_value: cli.oidc_viewer_role,
             groups_claim: cli.oidc_groups_claim,
             admin_group: cli.admin_group,
         },
@@ -371,8 +365,6 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             token,
             json,
         } => run_reload_packs_cli(&api_url, dry_run, token.as_deref(), json).await,
-        Command::Enroll(args) => handle_enroll_cmd(&config, args).await,
-        Command::Fleet { sub } => handle_fleet_cmd(&config, sub),
     }
 }
 
@@ -515,18 +507,9 @@ async fn run_serve(
     db.sync_projects(&packs)?;
     let bind = config.bind;
     let oidc_enabled = config.oidc.enabled;
-    // Trimtab Bridge (RFC-0002, Lot M1) : charge le Policy Bundle signé (fichier MDM ou SQLite).
-    // Fail-closed : un bundle configuré invalide/altéré ou exigeant OIDC arrête le démarrage.
-    let fleet = FleetEngine::load_from_env_and_db(db.clone(), &db_path)?;
-    if fleet.require_oidc() && !oidc_enabled {
-        return Err(
-            "la politique Trimtab Bridge impose OIDC (TRIMTAB_OIDC_ISSUER manquant)".into(),
-        );
-    }
 
-    let mut state = AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?
-        .with_license(license)
-        .with_fleet(fleet);
+    let mut state =
+        AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?.with_license(license);
     // Publication des rapports par l'instance : seulement si l'utilisateur lui confie son jeton.
     match GithubPublisher::from_environment() {
         Ok(publisher) => state = state.with_report_publisher(publisher),
@@ -558,18 +541,12 @@ async fn run_serve(
         Some(spawn_replication_worker(
             state.forge.clone(),
             Duration::from_secs(replication_poll_secs),
-            shutdown_rx.clone(),
+            shutdown_rx,
             move || licensing.require_module(flags::MODULE_FORGE).is_ok(),
         ))
     } else {
         None
     };
-    let bridge_worker = spawn_bridge_sync_worker(
-        state.fleet.clone(),
-        state.packs.clone(),
-        state.started_at,
-        shutdown_rx,
-    );
 
     let edition = state.licensing.edition();
     let publication_mode = state.reporting.publication_mode();
@@ -606,9 +583,6 @@ async fn run_serve(
     sighup_handle.abort();
 
     if let Some(handle) = worker_handle {
-        let _ = handle.await;
-    }
-    if let Some(handle) = bridge_worker {
         let _ = handle.await;
     }
     let _ = db.wal_checkpoint_truncate(&db_path);

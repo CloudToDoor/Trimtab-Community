@@ -499,14 +499,6 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
-        "/v1/system/fleet",
-        &[(
-            "get",
-            "État d'enrôlement Trimtab Bridge, politique signée Ed25519 et restrictions actives (RFC-0002, V1.15.0)",
-        )],
-    );
-    add_ops(
-        &mut paths,
         "/v1/admin/preferences",
         &[(
             "put",

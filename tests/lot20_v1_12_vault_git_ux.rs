@@ -368,12 +368,12 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
         "/v1/admin/bootstrap",
         get(|| async {
             Json(json!({
-                "project_id": "chalet",
-                "project_name": "Le Chalet",
-                "agents_md": "# Protocole Trimtab — Le Chalet\n",
+                "project_id": "alpha",
+                "project_name": "Projet Alpha",
+                "agents_md": "# Protocole Trimtab — Projet Alpha\n",
                 "mcp_config_json": "{\"mcpServers\":{\"trimtab\":{\"url\":\"https://trimtab.test/mcp\"}}}",
-                "sync_script_bash": "#!/usr/bin/env bash\necho sync chalet\n",
-                "sync_script_ps1": "Write-Output 'sync chalet'\n"
+                "sync_script_bash": "#!/usr/bin/env bash\necho sync alpha\n",
+                "sync_script_ps1": "Write-Output 'sync alpha'\n"
             }))
         }),
     );
@@ -386,15 +386,15 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
     let tmp = tempdir().expect("tempdir");
     let repo_dir = tmp.path().join("code-repo");
     let vault_dir = tmp.path().join("cloud-drive-vault");
-    let vault_git_dir = tmp.path().join("outside-cloud").join("chalet.git");
+    let vault_git_dir = tmp.path().join("outside-cloud").join("alpha.git");
 
     let args = InitArgs {
-        project: "chalet".to_string(),
+        project: "alpha".to_string(),
         name: None,
         dir: repo_dir.clone(),
         vault: Some(vault_dir.clone()),
         remote: Some(format!("http://{addr}")),
-        vault_git_url: Some("https://git.example.com/org/chalet-vault.git".to_string()),
+        vault_git_url: Some("https://git.example.com/org/alpha-vault.git".to_string()),
         vault_git_dir: Some(vault_git_dir.clone()),
         vault_branch: Some("main".to_string()),
         vault_token_env: Some("TRIMTAB_VAULT_TOKEN".to_string()),
@@ -403,13 +403,13 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
 
     let rep = run_init_async(&args).await.expect("run_init_async remote");
     assert!(rep.remote_bootstrap_fetched);
-    assert_eq!(rep.project_id, "chalet");
+    assert_eq!(rep.project_id, "alpha");
     assert!(repo_dir.join(".git").exists(), "dépôt code git initialisé");
     assert!(repo_dir.join("AGENTS.md").is_file());
     assert!(repo_dir.join("CLAUDE.md").is_file());
     assert!(repo_dir.join(".mcp.json").is_file());
-    assert!(repo_dir.join(".trimtab/sync-chalet.sh").is_file());
-    assert!(repo_dir.join(".trimtab/sync-chalet.ps1").is_file());
+    assert!(repo_dir.join(".trimtab/sync-alpha.sh").is_file());
+    assert!(repo_dir.join(".trimtab/sync-alpha.ps1").is_file());
 
     // Le vault Obsidian est instancié sans dossier .git interne ; son --git-dir est hors dossier cloud !
     assert!(vault_dir.join("00-Accueil.md").is_file());
@@ -431,13 +431,13 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
     assert!(origin_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&origin_out.stdout).trim(),
-        "https://git.example.com/org/chalet-vault.git"
+        "https://git.example.com/org/alpha-vault.git"
     );
 
     // Le pack généré est valide et déclare le vault Git natif (sans secret brut)
     let loaded =
-        LoadedPack::load_from_dir(&repo_dir.join("packs/chalet")).expect("load generated pack");
-    assert_eq!(loaded.manifest.name, "Le Chalet");
+        LoadedPack::load_from_dir(&repo_dir.join("packs/alpha")).expect("load generated pack");
+    assert_eq!(loaded.manifest.name, "Projet Alpha");
     assert_eq!(loaded.vaults.len(), 1);
     assert!(loaded.vaults[0].is_git());
     assert_eq!(
@@ -447,7 +447,7 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
 
     // Garde-fou : refuser un --vault-git-dir placé à l'intérieur du dossier vault
     let bad_args = InitArgs {
-        project: "chalet".to_string(),
+        project: "alpha".to_string(),
         dir: tmp.path().join("code-bad"),
         vault: Some(vault_dir.clone()),
         remote: Some(format!("http://{addr}")),
@@ -461,10 +461,7 @@ async fn cli_init_remote_bootstraps_repo_separated_vault_git_dir_and_sync_script
 async fn default_project_preferences_readable_names_and_no_pkce_jargon_on_login_screen() {
     let tmp = tempdir().expect("tempdir");
     let packs_root = tmp.path().join("packs");
-    for (pid, pname) in [
-        ("trimtab", "Trimtab Moteur"),
-        ("lockheed", "Projet Lockheed"),
-    ] {
+    for (pid, pname) in [("trimtab", "Trimtab Moteur"), ("beta", "Projet Beta")] {
         let dir = packs_root.join(pid);
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(
@@ -505,9 +502,9 @@ async fn default_project_preferences_readable_names_and_no_pkce_jargon_on_login_
     let arr = projs.as_array().expect("projects array");
     let lk = arr
         .iter()
-        .find(|p| p["project_id"] == "lockheed")
-        .expect("lockheed");
-    assert_eq!(lk["name"], "Projet Lockheed");
+        .find(|p| p["project_id"] == "beta")
+        .expect("beta");
+    assert_eq!(lk["name"], "Projet Beta");
     assert_eq!(lk["is_default"], false);
 
     // 2. PUT /v1/admin/preferences refusé aux agents (D010)
@@ -516,7 +513,7 @@ async fn default_project_preferences_readable_names_and_no_pkce_jargon_on_login_
         Method::PUT,
         "/v1/admin/preferences",
         "agent",
-        Some(json!({ "default_project_id": "lockheed" })),
+        Some(json!({ "default_project_id": "beta" })),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -538,15 +535,15 @@ async fn default_project_preferences_readable_names_and_no_pkce_jargon_on_login_
         Method::PUT,
         "/v1/admin/preferences",
         "human",
-        Some(json!({ "default_project_id": "lockheed" })),
+        Some(json!({ "default_project_id": "beta" })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "pref={pref}");
-    assert_eq!(pref["default_project_id"], "lockheed");
+    assert_eq!(pref["default_project_id"], "beta");
 
     let (st, sys_pref) = send_req(&app, Method::GET, "/v1/system/preferences", "agent", None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(sys_pref["default_project_id"], "lockheed");
+    assert_eq!(sys_pref["default_project_id"], "beta");
 
     let (st, projs_after) = send_req(&app, Method::GET, "/v1/projects", "agent", None).await;
     assert_eq!(st, StatusCode::OK);
@@ -554,8 +551,8 @@ async fn default_project_preferences_readable_names_and_no_pkce_jargon_on_login_
         .as_array()
         .expect("arr")
         .iter()
-        .find(|p| p["project_id"] == "lockheed")
-        .expect("lockheed");
+        .find(|p| p["project_id"] == "beta")
+        .expect("beta");
     assert_eq!(lk_after["is_default"], true);
 
     // 5. Écran de connexion & JS : plus de jargon PKCE, plus de hardcoding "trimtab"

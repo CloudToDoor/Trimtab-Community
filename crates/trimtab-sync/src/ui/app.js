@@ -76,8 +76,6 @@ function setTab(name) {
   document.querySelectorAll("main .view").forEach(v => v.classList.toggle("active", v.id === `view-${name}`));
   if (name === "windows") {
     loadWindowsPanel().catch(e => toast(e.message, "err"));
-  } else if (name === "fleet") {
-    refreshFleetPanel(false).catch(e => toast(e.message, "err"));
   }
 }
 
@@ -94,22 +92,13 @@ function renderAll() {
   $("btnGlobalPause").textContent = d.global_paused ? "Reprendre tout" : "Mettre en pause";
   $("btnGlobalPause").className = d.global_paused ? "btn gold" : "btn ghost";
 
-  const fleetAlerts = Number(d.summary.fleet_alerts || 0);
-  const tabFleet = $("tabFleetAlerts");
-  if (tabFleet) {
-    tabFleet.textContent = fleetAlerts;
-    tabFleet.hidden = fleetAlerts === 0;
-  }
-
   $("kpiGrid").innerHTML = `
     <div class="kpi"><div class="kpi-label">Cibles surveillées</div><div class="kpi-val">${d.summary.total}</div></div>
     <div class="kpi ok"><div class="kpi-label">À jour</div><div class="kpi-val">${d.summary.synced}</div></div>
     <div class="kpi gold"><div class="kpi-label">Modifiées / en cours</div><div class="kpi-val">${d.summary.dirty + d.summary.syncing}</div></div>
-    <div class="kpi ${d.summary.alerts > 0 ? "alert" : ""}"><div class="kpi-label">Alertes / Divergences</div><div class="kpi-val">${d.summary.alerts}</div></div>
-    <div class="kpi ${fleetAlerts > 0 ? "alert" : ""}"><div class="kpi-label">Alertes Bridge / Flotte</div><div class="kpi-val">${fleetAlerts}</div></div>`;
+    <div class="kpi ${d.summary.alerts > 0 ? "alert" : ""}"><div class="kpi-label">Alertes / Divergences</div><div class="kpi-val">${d.summary.alerts}</div></div>`;
 
   renderTargets(d.targets || []);
-  renderFleetList(d.fleet || [], d.remotes || []);
   renderRemoteSelect(d.remotes || []);
   renderRemotesList(d.remotes || []);
   renderHistory(d.history || []);
@@ -173,113 +162,6 @@ function renderTargets(targets) {
         </div>
       </article>`;
   }).join("");
-}
-
-const FLEET_STATE_META = {
-  compliant: ["ok", "Conforme"],
-  grace_read_only: ["warn", "Lecture seule (bail expiré)"],
-  locked: ["danger", "Verrouillé (bail expiré)"],
-  revoked: ["danger", "Révoqué"],
-  version_outdated: ["warn", "Mise à jour requise"],
-  unmanaged: ["", "Autonome (non enrôlé)"]
-};
-
-function fmtLease(secs) {
-  if (secs == null) return "—";
-  const n = Number(secs);
-  if (n <= 0) return "Expiré";
-  if (n < 3600) return `${Math.ceil(n / 60)} min restantes`;
-  const hours = Math.round(n / 3600);
-  if (hours < 48) return `${hours} h restantes`;
-  return `${Math.round(hours / 24)} j restants`;
-}
-
-function renderFleetList(items, remotes) {
-  const box = $("fleetList");
-  if (!box) return;
-  if (!remotes.length) {
-    box.innerHTML = `<div class="empty"><strong>Aucun serveur Trimtab configuré.</strong><p class="muted">Ajoutez votre instance locale (ex. <code>http://127.0.0.1:7420</code>) ou déportée dans l'onglet « Journal &amp; Trimtab distant » pour suivre sa conformité Bridge.</p></div>`;
-    return;
-  }
-  if (!items.length) {
-    box.innerHTML = '<div class="empty">Cliquez sur « ↻ Actualiser » pour interroger vos instances Trimtab.</div>';
-    return;
-  }
-  box.innerHTML = items.map(f => {
-    const [cls, label] = FLEET_STATE_META[f.compliance_state] || ["", f.compliance_state || "inconnu"];
-    const cardCls = f.alert_level === "critical" ? "alert" : "";
-    const badges = [];
-    if (!f.reachable) {
-      const errTxt = String(f.last_error || "");
-      if (errTxt.includes("HTTP 404")) {
-        badges.push('<span class="badge warn">Version &lt; v1.15.0 (Bridge absent)</span>');
-      } else if (errTxt.includes("HTTP 401")) {
-        badges.push('<span class="badge warn">Auth OIDC / jeton requis</span>');
-      } else {
-        badges.push('<span class="badge danger">Injoignable</span>');
-      }
-    } else {
-      badges.push(`<span class="badge ${cls}">${esc(label)}</span>`);
-      if (f.managed && f.fleet_id) badges.push(`<span class="badge accent">flotte ${esc(f.fleet_id)}</span>`);
-      if (f.managed && f.policy_revision != null) badges.push(`<span class="badge mono">rév. ${esc(f.policy_revision)}</span>`);
-      if (f.expiring_soon) badges.push(`<span class="badge warn">Bail : ${esc(fmtLease(f.lease_remaining_secs))}</span>`);
-      if (f.signed_license_active) badges.push(`<span class="badge gold">Licence signée Ed25519${f.license_licensee ? ` · ${esc(f.license_licensee)}` : ""}</span>`);
-      else if (f.license_edition) badges.push(`<span class="badge">Édition ${esc(f.license_edition)}</span>`);
-      if (f.update_available && f.latest_version) badges.push(`<span class="badge gold">MAJ v${esc(f.latest_version)} disponible</span>`);
-    }
-    return `
-      <article class="card ${cardCls}">
-        <div class="between">
-          <div>
-            <div class="card-title">${esc(f.remote_name)}</div>
-            <div class="mono muted">${esc(f.remote_url)}${f.instance_id ? ` • ${esc(f.instance_id)}` : ""}</div>
-          </div>
-          <button type="button" class="btn sm ghost" data-refresh-fleet="${esc(f.remote_id)}">↻ Vérifier</button>
-        </div>
-        <div class="card-meta">${badges.join("")}</div>
-        ${f.alert_summary ? `<div class="notice warn" style="margin-top:8px">${esc(f.alert_summary)}</div>` : ""}
-        ${!f.reachable && f.last_error ? `<div class="notice warn" style="margin-top:8px">${esc(f.last_error)}</div>` : ""}
-        <div class="muted" style="font-size:11.5px;margin-top:6px">
-          Vérifié : ${esc(fmtDate(f.checked_at))}${f.expires_at ? ` • Bail jusqu'au ${esc(fmtDate(f.expires_at))}` : ""}${f.restrictions_count ? ` • ${f.restrictions_count} règle(s)/restriction(s)` : ""}${f.reachable && f.last_error ? ` • ${esc(f.last_error)}` : ""}
-        </div>
-      </article>`;
-  }).join("");
-}
-
-async function refreshFleetPanel(showToast = true, remoteId = null) {
-  const res = await api("/api/fleet/refresh", {
-    method: "POST",
-    body: JSON.stringify(remoteId ? { remote_id: remoteId } : {})
-  });
-  if (res.state) {
-    state.data = res.state;
-    renderAll();
-  }
-  if (showToast) toast("État Trimtab Bridge actualisé", "ok");
-}
-
-function buildEnrollPayload(dryRun) {
-  return {
-    bridge_url: $("eBridgeUrl").value.trim(),
-    token: $("eToken").value.trim(),
-    db_path: $("eDbPath").value.trim() || null,
-    key_file: $("eKeyFile").value.trim() || null,
-    dry_run: Boolean(dryRun),
-    allow_insecure_loopback_http: $("eInsecureLoopback").checked
-  };
-}
-
-function renderEnrollResult(res) {
-  const box = $("enrollOutput");
-  if (!box) return;
-  box.innerHTML = `
-    <div class="notice ${res.ok ? "ok" : "warn"}">
-      <div><strong>${esc(res.summary)}</strong></div>
-      <div class="mono" style="margin-top:8px;word-break:break-all;font-size:12px">${esc(res.enroll_command)}</div>
-      <div style="margin-top:8px">
-        <button type="button" class="btn sm gold" data-copy-enroll="${esc(res.enroll_command)}">Copier la commande</button>
-      </div>
-    </div>`;
 }
 
 function renderRemoteSelect(remotes) {
@@ -570,46 +452,6 @@ $("targetForm").addEventListener("submit", async e => {
   } catch (err) { toast(err.message, "err"); }
 });
 
-$("btnRefreshFleet")?.addEventListener("click", () => {
-  refreshFleetPanel(true).catch(e => toast(e.message, "err"));
-});
-
-$("enrollForm")?.addEventListener("submit", async e => {
-  e.preventDefault();
-  try {
-    const res = await api("/api/fleet/enroll", {
-      method: "POST",
-      body: JSON.stringify(buildEnrollPayload(false))
-    });
-    $("eToken").value = "";
-    renderEnrollResult(res);
-    toast(res.summary, "ok");
-    await refreshFleetPanel(false).catch(() => {});
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btnPreviewEnrollCmd")?.addEventListener("click", async () => {
-  try {
-    const res = await api("/api/fleet/enroll", {
-      method: "POST",
-      body: JSON.stringify(buildEnrollPayload(true))
-    });
-    renderEnrollResult(res);
-    if (navigator.clipboard && res.enroll_command) {
-      navigator.clipboard.writeText(res.enroll_command).then(
-        () => toast("Commande trimtab enroll copiée", "ok"),
-        () => toast("Commande générée ci-dessous", "ok")
-      );
-    } else {
-      toast("Commande générée ci-dessous", "ok");
-    }
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
 $("remoteForm").addEventListener("submit", async e => {
   e.preventDefault();
   const payload = {
@@ -744,23 +586,6 @@ document.addEventListener("click", async e => {
       toast(`Tâche Windows '${taskName}' supprimée`, "ok");
     } catch (err) { toast(err.message, "err"); }
     return;
-  }
-
-  const refFleet = e.target.closest("[data-refresh-fleet]");
-  if (refFleet) {
-    refreshFleetPanel(true, refFleet.dataset.refreshFleet).catch(err => toast(err.message, "err"));
-    return;
-  }
-
-  const copyEnroll = e.target.closest("[data-copy-enroll]");
-  if (copyEnroll) {
-    const cmd = copyEnroll.dataset.copyEnroll || "";
-    if (navigator.clipboard && cmd) {
-      navigator.clipboard.writeText(cmd).then(
-        () => toast("Commande copiée dans le presse-papiers", "ok"),
-        () => toast("Copie indisponible : sélectionnez le texte manuellement", "err")
-      );
-    }
   }
 });
 

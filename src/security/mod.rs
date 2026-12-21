@@ -7,12 +7,13 @@ use thiserror::Error;
 
 pub use oidc::{OidcError, OidcPublicEndpoints, OidcVerifier, VerifiedOidcIdentity};
 
-/// Rôles strictement séparés pour le contrôle d'accès OIDC / API / MCP (D010).
+/// Rôles strictement séparés pour le contrôle d'accès OIDC / API / MCP (D010, D027).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActorRole {
     Human,
     Agent,
+    Viewer,
     System,
 }
 
@@ -21,6 +22,7 @@ impl ActorRole {
         match self {
             Self::Human => "human",
             Self::Agent => "agent",
+            Self::Viewer => "viewer",
             Self::System => "system",
         }
     }
@@ -29,21 +31,33 @@ impl ActorRole {
         match value {
             "human" => Some(Self::Human),
             "agent" => Some(Self::Agent),
+            "viewer" => Some(Self::Viewer),
             "system" => Some(Self::System),
             _ => None,
         }
     }
 
-    /// Un agent ne peut jamais résoudre lui-même une `user_wait` bloquante (D010).
+    /// Retourne `true` si le rôle est strictement en lecture seule (`viewer`, D027).
+    pub const fn is_read_only(self) -> bool {
+        matches!(self, Self::Viewer)
+    }
+
+    /// Retourne `true` si le rôle est autorisé à exécuter des mutations métier (`human`, `agent`, `system`).
+    pub const fn can_write(self) -> bool {
+        !matches!(self, Self::Viewer)
+    }
+
+    /// Un agent ne peut jamais résoudre lui-même une `user_wait` bloquante (D010) ;
+    /// un `viewer` ne peut résoudre aucune attente (D027).
     pub fn can_resolve_wait(self, blocking: bool) -> bool {
         match self {
             Self::Human => true,
-            Self::Agent => !blocking,
-            Self::System => !blocking,
+            Self::Agent | Self::System => !blocking,
+            Self::Viewer => false,
         }
     }
 
-    /// Un agent ne peut jamais modifier la configuration ou les modèles d'inférence (D010).
+    /// Un agent ou un viewer ne peut jamais modifier la configuration ou les modèles d'inférence (D010).
     pub fn can_modify_config(self) -> bool {
         matches!(self, Self::Human)
     }
@@ -61,6 +75,8 @@ pub struct OidcConfig {
     pub role_claim: String,
     pub human_role_value: String,
     pub agent_role_value: String,
+    /// Valeur du rôle OIDC en lecture seule stricte (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`, D027).
+    pub viewer_role_value: String,
     /// Claim OIDC portant les groupes (V1.8.1, ex. `groups`).
     pub groups_claim: String,
     /// Groupe d'administrateurs d'instance (V1.8.1, défaut `administrateur`).
@@ -103,6 +119,7 @@ impl Default for OidcConfig {
             role_claim: "roles".to_string(),
             human_role_value: "human".to_string(),
             agent_role_value: "agent".to_string(),
+            viewer_role_value: "viewer".to_string(),
             groups_claim: "groups".to_string(),
             admin_group: "administrateur".to_string(),
         }
@@ -173,10 +190,22 @@ mod tests {
         assert!(ActorRole::Human.can_resolve_wait(true));
         assert!(ActorRole::Human.can_resolve_wait(false));
         assert!(ActorRole::Human.can_modify_config());
+        assert!(ActorRole::Human.can_write());
+        assert!(!ActorRole::Human.is_read_only());
 
         assert!(!ActorRole::Agent.can_resolve_wait(true));
         assert!(ActorRole::Agent.can_resolve_wait(false));
         assert!(!ActorRole::Agent.can_modify_config());
+        assert!(ActorRole::Agent.can_write());
+        assert!(!ActorRole::Agent.is_read_only());
+
+        assert!(!ActorRole::Viewer.can_resolve_wait(true));
+        assert!(!ActorRole::Viewer.can_resolve_wait(false));
+        assert!(!ActorRole::Viewer.can_modify_config());
+        assert!(!ActorRole::Viewer.can_write());
+        assert!(ActorRole::Viewer.is_read_only());
+        assert_eq!(ActorRole::from_str_slug("viewer"), Some(ActorRole::Viewer));
+        assert_eq!(ActorRole::Viewer.as_str(), "viewer");
     }
 
     #[test]

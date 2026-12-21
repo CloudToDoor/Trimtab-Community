@@ -302,68 +302,6 @@ where
     }
 }
 
-/// Convertit une revendication de licence signée Ed25519 (Trimtab Bridge, RFC-0002) en
-/// [`LicenseInfo`] vérifié (`verification: LicenseVerification::Signed`).
-pub fn license_info_from_signed_claim(
-    claim: &trimtab_fleet_proto::SignedLicenseClaim,
-) -> Result<LicenseInfo, LicensingError> {
-    let edition = Edition::from_str_slug(&claim.edition).ok_or_else(|| {
-        LicensingError::Invalid(format!(
-            "license.edition='{}' inconnue : personal ou commercial",
-            echoed(&claim.edition)
-        ))
-    })?;
-    let entitlements = if claim.entitlements.is_empty() {
-        vec![ALL_ENTITLEMENTS.to_string()]
-    } else {
-        parse_entitlements(&claim.entitlements.join(","))?
-    };
-    let expires_at = claim
-        .expires_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    if expires_at
-        .as_deref()
-        .is_some_and(|raw| parse_expiry_day(raw).is_none())
-    {
-        return Err(LicensingError::Invalid(
-            "license.expires_at invalide : date attendue au format AAAA-MM-JJ".to_string(),
-        ));
-    }
-    Ok(LicenseInfo {
-        edition,
-        verification: LicenseVerification::Signed,
-        licensee: (!claim.licensee.trim().is_empty()).then(|| claim.licensee.trim().to_string()),
-        license_id: (!claim.license_id.trim().is_empty())
-            .then(|| claim.license_id.trim().to_string()),
-        expires_at,
-        entitlements,
-    })
-}
-
-/// Fournisseur de licence vérifiée cryptographiquement par signature Ed25519 (Trimtab Bridge).
-pub struct SignedBundleLicenseProvider {
-    info: LicenseInfo,
-}
-
-impl SignedBundleLicenseProvider {
-    pub fn from_claim(
-        claim: &trimtab_fleet_proto::SignedLicenseClaim,
-    ) -> Result<Self, LicensingError> {
-        Ok(Self {
-            info: license_info_from_signed_claim(claim)?,
-        })
-    }
-}
-
-impl LicenseProvider for SignedBundleLicenseProvider {
-    fn load(&self) -> Result<LicenseInfo, LicensingError> {
-        Ok(self.info.clone())
-    }
-}
-
 /// Valeur de configuration citée dans une erreur : bornée, sans caractère de contrôle.
 fn echoed(raw: &str) -> String {
     raw.chars()

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -36,7 +36,6 @@ use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
 use crate::exec::{ExecEngine, ExecHealthSummary};
-use crate::fleet::FleetEngine;
 use crate::forge::ForgeEngine;
 use crate::licensing::{flags, LicenseInfo, LicensingEngine, LicensingHealth};
 use crate::mcp::handle_mcp_http;
@@ -69,7 +68,6 @@ pub struct AppState {
     pub oidc: OidcVerifier,
     pub licensing: LicensingEngine,
     pub reporting: ReportingEngine,
-    pub fleet: FleetEngine,
     pub reindex: ReindexJobManager,
     pub events: broadcast::Sender<LiveEvent>,
     pub sse_tickets: SseTicketStore,
@@ -144,7 +142,6 @@ impl AppState {
             .with_data(data);
             let _ = bus.send(ev);
         }));
-        let fleet = FleetEngine::unmanaged(db.clone());
         Ok(Self {
             config,
             db,
@@ -160,7 +157,6 @@ impl AppState {
             oidc,
             licensing,
             reporting,
-            fleet,
             reindex,
             events,
             sse_tickets: SseTicketStore::default(),
@@ -206,16 +202,6 @@ impl AppState {
     /// Remplace le vérificateur de mise à jour (utile pour les tests avec serveur local).
     pub fn with_update_checker(mut self, checker: UpdateChecker) -> Self {
         self.update_checker = checker;
-        self
-    }
-
-    /// Active le moteur Trimtab Bridge (Lot M1, RFC-0002) et applique la licence signée Ed25519
-    /// si le Policy Bundle actif en porte une (*policy-wins*).
-    pub fn with_fleet(mut self, fleet: FleetEngine) -> Self {
-        if let Some(signed_license) = fleet.signed_license_info() {
-            self = self.with_license(signed_license);
-        }
-        self.fleet = fleet;
         self
     }
 
@@ -294,6 +280,7 @@ pub struct AuthConfigResponse {
     pub role_claim: String,
     pub human_role_value: String,
     pub agent_role_value: String,
+    pub viewer_role_value: String,
     pub redirect_uri_path: &'static str,
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
@@ -527,7 +514,6 @@ pub fn router(state: AppState) -> Router {
             "/v1/system/update-check",
             get(system_handlers::update_check),
         )
-        .route("/v1/system/fleet", get(system_handlers::fleet_status))
         .route(
             "/v1/admin/preferences",
             put(admin_handlers::update_instance_preferences),
@@ -624,24 +610,53 @@ pub fn router(state: AppState) -> Router {
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            fleet_policy_middleware,
+            viewer_read_only_middleware,
         ))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
 
-/// Middleware *policy-wins* Trimtab Bridge (RFC-0002, Lot M1) : surcoût nul hors flotte ;
-/// bloque en 403 toute route HTTP interdite, expirée (`read_only` / `locked`) ou révoquée.
-async fn fleet_policy_middleware(
+/// Indique si une route `POST` sous `/v1/*` est strictement en lecture seule et donc autorisée
+/// au rôle OIDC `viewer` (D027 / D443) : ticket SSE, phare vectoriel, consultation Studio Design.
+fn is_viewer_allowed_post_path(path: &str) -> bool {
+    if path.starts_with("/v1/projects/") {
+        if path.ends_with("/events/ticket")
+            || path.ends_with("/vectors/beacon")
+            || path.ends_with("/design/inspect")
+            || path.ends_with("/design/screenshot")
+            || path.ends_with("/design/lint")
+            || path.ends_with("/design/export-code")
+        {
+            return true;
+        }
+        if path.contains("/webhooks/") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Middleware global lecture seule pour le rôle OIDC `viewer` (D027 / D443) :
+/// bloque en HTTP 403 strict toute mutation (`POST` / `PUT` / `PATCH` / `DELETE`) sur `/v1/*`
+/// et `/api/*`, tout en préservant l'accès complet en lecture et les quelques routes `POST`
+/// purement consultatives (`events/ticket`, `vectors/beacon`, `design/{inspect,screenshot,lint,export-code}`).
+async fn viewer_read_only_middleware(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    if let Err(denial) = state
-        .fleet
-        .check_http(request.method(), request.uri().path())
-    {
-        return system_handlers::fleet_denial_response(denial).into_response();
+    let method = request.method();
+    let is_safe = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    if !is_safe {
+        let path = request.uri().path();
+        let is_api_path = path.starts_with("/v1/") || path.starts_with("/api/");
+        if is_api_path && !is_viewer_allowed_post_path(path) {
+            if let Ok(actor) = extract_actor(request.headers(), &state.oidc).await {
+                if let Err(denied) = auth::require_write_role(&actor, path) {
+                    return denied.into_response();
+                }
+            }
+        }
     }
     next.run(request).await
 }
@@ -882,6 +897,7 @@ async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> 
         role_claim: oidc.role_claim.clone(),
         human_role_value: oidc.human_role_value.clone(),
         agent_role_value: oidc.agent_role_value.clone(),
+        viewer_role_value: oidc.viewer_role_value.clone(),
         redirect_uri_path: "/auth/callback",
         authorization_endpoint: endpoints.authorization_endpoint,
         token_endpoint: endpoints.token_endpoint,

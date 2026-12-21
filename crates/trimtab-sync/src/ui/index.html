@@ -37,7 +37,6 @@
       <button type="button" class="tab active" data-tab="dashboard">Tableau de bord <span class="pill" id="tabTargetsCount">0</span></button>
       <button type="button" class="tab" data-tab="editor">Ajouter / Régler</button>
       <button type="button" class="tab" data-tab="windows">Tâches Windows <span class="pill warn" id="tabWinCount" hidden>0</span></button>
-      <button type="button" class="tab" data-tab="fleet">Bridge &amp; Flotte <span class="pill warn" id="tabFleetAlerts" hidden>0</span></button>
       <button type="button" class="tab" data-tab="remote">Journal &amp; Trimtab distant</button>
     </nav>
 
@@ -103,12 +102,12 @@
 
             <label class="span-2">
               <span>Dossier de travail local (<code>--work-tree</code>)</span>
-              <input id="fWorkTree" required placeholder="ex. C:\Users\Thibaut\Mon Drive\Trimtab Obsidian ou D:\Projet\Trimtab">
+              <input id="fWorkTree" required placeholder="ex. C:\Users\Dev\Mon Drive\Trimtab Obsidian ou D:\Projet\Trimtab">
             </label>
 
             <label class="span-2" id="fGitDirWrap">
               <span>Dossier Git séparé hors cloud (<code>--git-dir</code>, obligatoire pour un Vault)</span>
-              <input id="fGitDir" placeholder="ex. C:\Users\Thibaut\.trimtab-vault-git\trimtab.git">
+              <input id="fGitDir" placeholder="ex. C:\Users\Dev\.trimtab-vault-git\trimtab.git">
             </label>
 
             <label>
@@ -193,63 +192,7 @@
         </div>
       </section>
 
-      <!-- 4. TRIMTAB BRIDGE & CONFORMITÉ FLOTTE (LOT M3) -->
-      <section class="view" id="view-fleet">
-        <div class="two-col">
-          <div class="panel">
-            <div class="section-head">
-              <div>
-                <h2>Conformité Trimtab Bridge &amp; Licences</h2>
-                <p class="muted">État temps réel des politiques signées Ed25519, licences commerciales et mises à jour de vos instances Trimtab configurées.</p>
-              </div>
-              <button type="button" class="btn ghost" id="btnRefreshFleet">↻ Actualiser</button>
-            </div>
-            <div id="fleetList" class="stack"></div>
-          </div>
-
-          <div class="panel">
-            <div class="section-head">
-              <div>
-                <h2>Enrôlement 1-clic Trimtab Bridge</h2>
-                <p class="muted">Rattachez une instance Trimtab standalone à votre serveur Trimtab Bridge. Le jeton 1-shot n'est jamais enregistré dans <code>config.yaml</code> (D010).</p>
-              </div>
-            </div>
-
-            <form id="enrollForm" class="form-grid">
-              <label class="span-2">
-                <span>URL du serveur Trimtab Bridge (<code>https://...</code>)</span>
-                <input id="eBridgeUrl" required placeholder="https://bridge.exemple.fr">
-              </label>
-              <label class="span-2">
-                <span>Jeton d'enrôlement 1-shot (usage unique, TTL court)</span>
-                <input id="eToken" type="password" autocomplete="off" placeholder="Collez le jeton émis par Trimtab Bridge">
-              </label>
-              <label>
-                <span>Chemin <code>trimtab.db</code> local (optionnel)</span>
-                <input id="eDbPath" placeholder="Défaut : base Trimtab locale">
-              </label>
-              <label>
-                <span>Fichier clé Ed25519 locale (optionnel)</span>
-                <input id="eKeyFile" placeholder="Défaut : à côté de trimtab.db (0600)">
-              </label>
-              <div class="checks span-2">
-                <label class="check-row">
-                  <input type="checkbox" id="eInsecureLoopback">
-                  <span>Autoriser <code>http://127.0.0.1</code> (développement local uniquement)</span>
-                </label>
-              </div>
-              <div class="form-actions span-2">
-                <button type="submit" class="btn primary" id="btnRunLocalEnroll">Enrôler l'instance locale</button>
-                <button type="button" class="btn gold" id="btnPreviewEnrollCmd">Générer / Copier la commande CLI</button>
-              </div>
-            </form>
-
-            <div id="enrollOutput" style="margin-top:14px"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. JOURNAL & SERVEUR TRIMTAB DISTANT -->
+      <!-- 4. JOURNAL & SERVEUR TRIMTAB DISTANT -->
       <section class="view" id="view-remote">
         <div class="two-col">
           <div class="panel">

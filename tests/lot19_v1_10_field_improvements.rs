@@ -1062,8 +1062,8 @@ repositories:
         "human",
         None,
         Some(json!({
-            "project_id": "chalet-import",
-            "name": "Chalet Import",
+            "project_id": "acme-import",
+            "name": "Acme Import",
             "description": "Créé via import YAML",
             "raw_yaml_files": {
                 "rules.yaml": imported_rules,
@@ -1079,7 +1079,7 @@ repositories:
     );
     let loaded = state
         .packs
-        .get("chalet-import")
+        .get("acme-import")
         .expect("projet rechargé à chaud");
     assert!(loaded
         .rules
@@ -1153,19 +1153,19 @@ repositories:
     let (st_boot, boot) = http_json(
         &app,
         "GET",
-        "/v1/admin/bootstrap?project_id=chalet-import&api_url=http://192.168.1.50:7420",
+        "/v1/admin/bootstrap?project_id=acme-import&api_url=http://192.168.1.50:7420",
         "human",
         None,
         None,
     )
     .await;
     assert_eq!(st_boot, StatusCode::OK, "{boot}");
-    assert_eq!(boot["project_name"], "Chalet Import");
+    assert_eq!(boot["project_name"], "Acme Import");
     assert!(boot["agents_md"].as_str().unwrap_or("").contains("Tour 0"));
     assert!(boot["onboarding_prompt"]
         .as_str()
         .unwrap_or("")
-        .contains("Chalet Import"));
+        .contains("Acme Import"));
     assert!(boot["sync_script_bash"]
         .as_str()
         .unwrap_or("")

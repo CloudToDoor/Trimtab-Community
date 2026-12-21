@@ -67,7 +67,7 @@ const VIEW_MODULE = { exec: "module.exec", repos: "module.forge", radar: "module
 const ONB_STEP_NAMES = ["Bienvenue", "Votre édition", "Rapport automatique", "Prêt"];
 const UPDATE_DISMISS_KEY = "trimtab.update.dismissed";
 
-const xp = { overview: null, reports: [], publicationMode: "agent", onbStep: 0, onbReplay: false, reportId: null, update: null, fleet: null };
+const xp = { overview: null, reports: [], publicationMode: "agent", onbStep: 0, onbReplay: false, reportId: null, update: null };
 
 function app() {
   return window.trimtab;
@@ -149,25 +149,6 @@ async function loadUpdateCheck() {
     xp.update = null;
   }
   return xp.update;
-}
-
-async function loadFleetStatus() {
-  try {
-    xp.fleet = await app().api("/v1/system/fleet");
-  } catch {
-    xp.fleet = null;
-  }
-  return xp.fleet;
-}
-
-function fleetComplianceLabel(state) {
-  return ({
-    compliant: ["ok", "Conforme"],
-    grace_read_only: ["warn", "Lecture seule (bail expiré)"],
-    locked: ["danger", "Verrouillée (bail expiré)"],
-    revoked: ["danger", "Révoquée"],
-    version_outdated: ["warn", "Mise à jour requise"]
-  })[state] || ["", "Autonome"];
 }
 
 function renderUpdatePill() {
@@ -492,25 +473,6 @@ function reportRowHtml(r) {
 
 function licenceNoticesHtml(ov) {
   const notices = [];
-  if (xp.fleet?.managed) {
-    const [cls, label] = fleetComplianceLabel(xp.fleet.compliance_state);
-    const r = xp.fleet.restrictions || {};
-    const parts = [];
-    if (r.min_rigour_profile) parts.push(`profil minimal « ${r.min_rigour_profile} »`);
-    if (r.mandatory_rules_count) parts.push(`${r.mandatory_rules_count} règle(s) obligatoire(s)`);
-    if (r.deny_mcp_tools?.length) parts.push(`${r.deny_mcp_tools.length} outil(s) MCP bloqués`);
-    if (r.deny_http_prefixes?.length) parts.push(`${r.deny_http_prefixes.length} endpoint(s) HTTP bloqués`);
-    if (r.forbid_local_pack_edits) parts.push("packs locaux verrouillés");
-    const expiringWarn = xp.fleet.expiring_soon
-      ? " <strong>Renouvellement imminent (&lt; 48 h) : reconnectez le poste à Trimtab Bridge.</strong>"
-      : "";
-    notices.push(`
-      <div class="notice ${cls === "danger" || cls === "warn" || xp.fleet.expiring_soon ? "warn" : "gold"}" role="note">
-        <div class="notice-text"><strong>Gouvernée par Trimtab Bridge</strong> (flotte <code>${esc(xp.fleet.fleet_id || "-")}</code> • rév. ${esc(xp.fleet.policy_revision ?? 0)} • ${esc(label)}).
-          ${parts.length ? `Restrictions actives : ${esc(parts.join(", "))}.` : "Politique signée Ed25519 active."}
-          ${xp.fleet.expires_at ? ` Bail valable jusqu'au ${esc(fmtDate(xp.fleet.expires_at))}.` : ""}${expiringWarn}</div>
-      </div>`);
-  }
   if (xp.update?.enabled && xp.update.update_available && xp.update.latest_version) {
     notices.push(`
       <div class="notice gold" role="note">
@@ -552,7 +514,6 @@ async function renderLicenceView(focusFlag) {
     ov = await loadOverview();
     await loadReports();
     if (!xp.update) await loadUpdateCheck();
-    await loadFleetStatus();
   } catch (e) {
     root.innerHTML = `<div class="panel"><div class="xp-note">${esc(e.message)}</div></div>`;
     return;
@@ -841,7 +802,6 @@ async function onReady() {
     await loadReports().catch(() => {});
     renderTrustBanner();
     loadUpdateCheck();
-    loadFleetStatus();
     if (!ov.onboarding.completed) openOnboarding();
   } catch (e) {
     // Instance antérieure à 1.8.1 ou réseau indisponible : l'UI reste utilisable.

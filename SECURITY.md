@@ -6,8 +6,8 @@ Les correctifs de sécurité sont publiés sur la branche principale (`main`) et
 
 | Version | Support sécurité |
 |---|---|
-| `1.17.x` | Oui |
-| `< 1.17.0` | Non |
+| `1.18.x` | Oui |
+| `< 1.18.0` | Non |
 
 ## Signaler une vulnérabilité
 
@@ -18,7 +18,7 @@ Pour un signalement confidentiel :
 2. Fournissez si possible :
    - la version de Trimtab (`trimtab --version` ou `/healthz`) et le mode d'authentification (local ou OIDC) ;
    - les étapes minimales de reproduction ;
-   - l'impact estimé (contournement de rôle `human`/`agent`, fuite de secret, traversal disque, etc.).
+   - l'impact estimé (contournement de rôle `human`/`agent`/`viewer`, fuite de secret, traversal disque, etc.).
 
 ### Agents IA qui exploitent Trimtab
 
@@ -30,7 +30,7 @@ Un accusé de réception est envoyé dès que possible et les correctifs critiqu
 
 ## Bonnes pratiques de déploiement
 
-- **OIDC obligatoire hors poste local** : activez `TRIMTAB_OIDC_ISSUER` dès que Trimtab est accessible sur un réseau partagé ou distant afin d'appliquer la séparation cryptographique des rôles `human` / `agent` et de désactiver `--as-human` en CLI. Sans OIDC, le rôle est déclaré par l'appelant, sans preuve : ce mode est réservé à un poste mono-utilisateur, et les garanties « un humain seulement » (attentes bloquantes, acceptation de l'accueil, feature flags) n'y sont pas cryptographiques.
+- **OIDC obligatoire hors poste local** : activez `TRIMTAB_OIDC_ISSUER` dès que Trimtab est accessible sur un réseau partagé ou distant afin d'appliquer la séparation cryptographique des rôles `human` / `agent` / `viewer` (lecture seule stricte, moindre privilège) et de désactiver `--as-human` en CLI. Sans OIDC, le rôle est déclaré par l'appelant, sans preuve : ce mode est réservé à un poste mono-utilisateur, et les garanties « un humain seulement » (attentes bloquantes, acceptation de l'accueil, feature flags) n'y sont pas cryptographiques.
 - **Secrets par fichiers (`*_FILE`)** : préférez toujours les fichiers montés en lecture seule (`/run/secrets:ro`, OpenBao ou Docker secrets) plutôt que des secrets en clair dans `.env`.
 - **Exécution distante Zero Trust (`exec.yaml`)** : reste désactivée par défaut (*fail-closed*). Épinglez systématiquement `known_host_fingerprint`, chargez la clé SSH exclusivement via `<VAR>_FILE` et n'activez `allow_become: true` que sur les cibles strictement nécessaires.
 - **Studio Design (`design.yaml`)** : conservez `read_only: true` par défaut et limitez `workspace_roots` aux répertoires strictement nécessaires.
