@@ -515,3 +515,264 @@ fn database_open_remains_compatible_with_existing_0009_fleet_migration_row() {
         .expect("query schema_migrations");
     assert!(cnt > 0);
 }
+
+#[tokio::test]
+async fn oidc_fail_closed_without_role_and_zitadel_machine_user_viewer_resolution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let key = generate_ed25519_key("k-v1181").expect("key");
+    let userinfo_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&userinfo_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind idp");
+    let addr = listener.local_addr().expect("addr");
+    let issuer = format!("http://{addr}");
+    let issuer_disc = issuer.clone();
+    let jwk_val = key.jwk.clone();
+
+    let idp = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let iss = issuer_disc.clone();
+                async move {
+                    Json(json!({
+                        "issuer": iss,
+                        "jwks_uri": format!("{iss}/oauth/v2/keys"),
+                        "userinfo_endpoint": format!("{iss}/oidc/v1/userinfo"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/oauth/v2/keys",
+            get(move || {
+                let k = jwk_val.clone();
+                async move { Json(json!({ "keys": [k] })) }
+            }),
+        )
+        .route(
+            "/oidc/v1/userinfo",
+            get(move |headers: axum::http::HeaderMap| {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    // Décode la partie payload du JWT de test pour distinguer le `sub`
+                    let payload_b64 = auth
+                        .strip_prefix("Bearer ")
+                        .and_then(|t| t.split('.').nth(1))
+                        .unwrap_or("");
+                    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).unwrap_or_default();
+                    let payload: Value =
+                        serde_json::from_slice(&payload_bytes).unwrap_or_else(|_| json!({}));
+                    let sub = payload["sub"].as_str().unwrap_or("");
+                    if sub == "machine-viewer-userinfo" {
+                        return Json(json!({
+                            "sub": "machine-viewer-userinfo",
+                            "preferred_username": "svc-readonly",
+                            "urn:zitadel:iam:org:project:proj-999:roles": {
+                                "viewer": { "org-1": "example.local" }
+                            }
+                        }));
+                    }
+                    // Utilisateur sans aucun rôle reconnu côté userinfo également
+                    Json(json!({
+                        "sub": sub,
+                        "preferred_username": "unassigned-account"
+                    }))
+                }
+            }),
+        );
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, idp).await;
+    });
+
+    let dir = tempdir().expect("tempdir");
+    let db = Database::open(&dir.path().join("trimtab.db")).expect("open db");
+    let packs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packs");
+    let packs = Arc::new(PackRegistry::load_from_path(&packs_dir).expect("load packs"));
+    db.sync_projects(&packs).expect("sync projects");
+
+    let oidc_cfg = OidcConfig {
+        enabled: true,
+        issuer_url: Some(issuer.clone()),
+        jwks_url: None,
+        audience: Some("proj-999".to_string()),
+        role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
+        human_role_value: "human".to_string(),
+        agent_role_value: "agent".to_string(),
+        viewer_role_value: "viewer".to_string(),
+        ..OidcConfig::default()
+    };
+    let cfg = Arc::new(AppConfig {
+        bind: SocketAddr::from(([127, 0, 0, 1], 7420)),
+        db_path: dir.path().join("trimtab.db"),
+        packs_dir,
+        work_dir: dir.path().join("work"),
+        qdrant_url: "http://127.0.0.1:6333".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: oidc_cfg,
+    });
+    let app = router(AppState::new(cfg, db, packs).expect("app state"));
+    let now = unix_now();
+
+    // 1. Fail-closed strict : JWT valide sans rôle ni dans le JWT ni dans userinfo -> 403 Forbidden
+    let no_role_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "sub": "machine-without-role",
+            "aud": "proj-999",
+            "name": "Sans Role",
+            "exp": now + 600,
+            "iat": now
+        }),
+    )
+    .expect("no role jwt");
+
+    let (st_get_no_role, body_no_role) =
+        send_json(&app, "GET", "/v1/projects", Some(&no_role_jwt), None)
+            .await
+            .expect("get no role");
+    assert_eq!(st_get_no_role, StatusCode::FORBIDDEN, "body={body_no_role}");
+    assert_eq!(body_no_role["error"], "oidc_role_required");
+
+    let (st_post_no_role, body_post_no_role) = send_json(
+        &app,
+        "POST",
+        "/v1/projects/default/tasks",
+        Some(&no_role_jwt),
+        Some(json!({ "title": "Ne doit pas passer", "profile": "leger" })),
+    )
+    .await
+    .expect("post no role");
+    assert_eq!(
+        st_post_no_role,
+        StatusCode::FORBIDDEN,
+        "body={body_post_no_role}"
+    );
+
+    // 2. Claim Zitadel qualifié par audience (`urn:zitadel:iam:org:project:<audience>:roles`) -> viewer
+    let qualified_viewer_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "sub": "machine-qualified-viewer",
+            "aud": "proj-999",
+            "name": "Lecteur Qualifié",
+            "exp": now + 600,
+            "iat": now,
+            "urn:zitadel:iam:org:project:proj-999:roles": {
+                "viewer": { "org-1": "example.local" }
+            }
+        }),
+    )
+    .expect("qualified viewer jwt");
+
+    let (st_q_get, _) = send_json(
+        &app,
+        "GET",
+        "/v1/projects",
+        Some(&qualified_viewer_jwt),
+        None,
+    )
+    .await
+    .expect("qualified viewer get");
+    assert_eq!(st_q_get, StatusCode::OK);
+
+    let (st_q_post, body_q_post) = send_json(
+        &app,
+        "POST",
+        "/v1/projects/default/tasks",
+        Some(&qualified_viewer_jwt),
+        Some(json!({ "title": "Mutation interdite", "profile": "leger" })),
+    )
+    .await
+    .expect("qualified viewer post");
+    assert_eq!(st_q_post, StatusCode::FORBIDDEN, "body={body_q_post}");
+
+    // 3. Claim Zitadel multi-projets (`urn:zitadel:iam:org:projects:roles`) -> viewer
+    let projects_viewer_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "sub": "machine-projects-viewer",
+            "aud": "proj-999",
+            "name": "Lecteur MultiProjets",
+            "exp": now + 600,
+            "iat": now,
+            "urn:zitadel:iam:org:projects:roles": {
+                "viewer": { "org-1": "example.local" }
+            }
+        }),
+    )
+    .expect("projects viewer jwt");
+
+    let (st_p_get, _) = send_json(
+        &app,
+        "GET",
+        "/v1/projects",
+        Some(&projects_viewer_jwt),
+        None,
+    )
+    .await
+    .expect("projects viewer get");
+    assert_eq!(st_p_get, StatusCode::OK);
+
+    let (st_p_post, body_p_post) = send_json(
+        &app,
+        "POST",
+        "/v1/projects/default/tasks",
+        Some(&projects_viewer_jwt),
+        Some(json!({ "title": "Mutation interdite", "profile": "leger" })),
+    )
+    .await
+    .expect("projects viewer post");
+    assert_eq!(st_p_post, StatusCode::FORBIDDEN, "body={body_p_post}");
+
+    // 4. Machine User `client_credentials` sans claim de rôle dans le JWT -> secours userinfo + cache TTL 30s
+    let hits_before = userinfo_hits.load(Ordering::SeqCst);
+    let userinfo_viewer_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "sub": "machine-viewer-userinfo",
+            "aud": "proj-999",
+            "exp": now + 600,
+            "iat": now
+        }),
+    )
+    .expect("userinfo viewer jwt");
+
+    let (st_ui_get, _) = send_json(
+        &app,
+        "GET",
+        "/v1/projects",
+        Some(&userinfo_viewer_jwt),
+        None,
+    )
+    .await
+    .expect("userinfo viewer get");
+    assert_eq!(st_ui_get, StatusCode::OK);
+    assert_eq!(userinfo_hits.load(Ordering::SeqCst), hits_before + 1);
+
+    // Second appel (POST interdit -> 403) servi depuis le cache borné sans nouvel appel userinfo
+    let (st_ui_post, body_ui_post) = send_json(
+        &app,
+        "POST",
+        "/v1/projects/default/tasks",
+        Some(&userinfo_viewer_jwt),
+        Some(json!({ "title": "Mutation interdite via userinfo", "profile": "leger" })),
+    )
+    .await
+    .expect("userinfo viewer post");
+    assert_eq!(st_ui_post, StatusCode::FORBIDDEN, "body={body_ui_post}");
+    assert_eq!(userinfo_hits.load(Ordering::SeqCst), hits_before + 1);
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+}

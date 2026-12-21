@@ -2,6 +2,17 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.18.1] — 2026-12-21
+
+### Sécurité & Corrigé
+- **Durcissement OIDC *fail-closed* & support Machine User Zitadel (`src/security/oidc.rs`, `src/api/auth.rs`)** :
+  - Suppression du repli implicite sur `ActorRole::Agent` lorsqu'un jeton OIDC valide ne contient aucun rôle reconnu : Trimtab applique désormais un refus strict *fail-closed* (`HTTP 403 Forbidden`, code `oidc_role_required`).
+  - Prise en charge des claims de rôles qualifiés Zitadel (`urn:zitadel:iam:org:project:<audience>:roles` et `urn:zitadel:iam:org:projects:roles`) et résolution de secours via `userinfo_endpoint` (cache borné EROM à TTL court de 30 s, sans jamais élever un rôle déjà présent dans le JWT) pour les comptes Machine User (`client_credentials`), avec précédence `human > agent > viewer`.
+- **Flux temps réel SSE OIDC dans l'interface Web (`src/ui/app.js`)** :
+  - Correction de l'appel inversé `api("POST", "/v1/projects/.../events/ticket")` dans `connectLiveEvents()` vers la signature réelle `api(path, { method: "POST" })`, supprimant les requêtes erronées `GET /POST` en boucle lors de la demande de ticket SSE en mode OIDC.
+  - Unification du timer de reconnexion sur `state.sseReconnectTimer` (suppression de `state.sseRetryTimer`) avec annulation systématique (`clearTimeout`) avant toute replanification, empêchant l'empilement de boucles de reconnexion SSE.
+  - Ajout d'un test anti-régression automatisé dans `tests/lot13_v1_4_1_realtime_backup.rs` couvrant tous les fichiers JS de l'UI (`src/ui/` et `crates/trimtab-sync/src/ui/`).
+
 ## [1.18.0] — 2026-12-21
 
 ### Ajouté — Rôle OIDC `viewer` lecture seule strict (D027 / D443)

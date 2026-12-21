@@ -1144,16 +1144,21 @@ async function connectLiveEvents() {
 
   if (state.oidcEnabled && state.oidcToken) {
     try {
-      const issued = await api("POST", `/v1/projects/${p}/events/ticket`);
+      const issued = await api(`/v1/projects/${p}/events/ticket`, { method: "POST" });
       if (state.project !== targetProject) return;
       if (!issued?.ticket) throw new Error("ticket SSE vide");
       url += `?ticket=${encodeURIComponent(issued.ticket)}`;
     } catch {
       if (state.project !== targetProject) return;
+      if (state.oidcEnabled && !state.oidcToken) { disconnectLiveEvents("Auth requise"); return; }
       setLiveBadge("reconnecting", "Reconnexion…", "Échec d'émission du ticket SSE");
       const delay = Math.min(state.sseReconnectDelay, 15000);
       state.sseReconnectDelay = Math.min(state.sseReconnectDelay * 2, 15000);
-      state.sseRetryTimer = setTimeout(() => { connectLiveEvents(); }, delay);
+      if (state.sseReconnectTimer) { clearTimeout(state.sseReconnectTimer); state.sseReconnectTimer = null; }
+      state.sseReconnectTimer = setTimeout(() => {
+        state.sseReconnectTimer = null;
+        if (!document.hidden) connectLiveEvents();
+      }, delay);
       return;
     }
   }
@@ -1192,6 +1197,7 @@ async function connectLiveEvents() {
     const waitMs = state.sseReconnectDelay;
     state.sseReconnectDelay = Math.min(state.sseReconnectDelay * 2, 15000);
     setLiveBadge("reconnecting", "Reconnexion…", `Nouvelle tentative dans ${Math.round(waitMs / 1000)} s`);
+    if (state.sseReconnectTimer) { clearTimeout(state.sseReconnectTimer); state.sseReconnectTimer = null; }
     state.sseReconnectTimer = setTimeout(() => {
       state.sseReconnectTimer = null;
       if (!document.hidden) connectLiveEvents();
