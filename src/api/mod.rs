@@ -482,10 +482,7 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(module_routes(&state))
         // Licence, feature flags, onboarding et rapports automatiques (V1.8.1)
-        .route(
-            "/v1/system/licence",
-            get(system_handlers::licence_overview),
-        )
+        .route("/v1/system/licence", get(system_handlers::licence_overview))
         .route(
             "/v1/system/onboarding/accept",
             post(system_handlers::accept_onboarding),
