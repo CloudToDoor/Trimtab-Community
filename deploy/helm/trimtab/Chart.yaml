@@ -28,5 +28,5 @@ sources:
 # Scaffold this chart is built on, with thanks to its author.
 - https://github.com/this-is-tobi/helm-charts/tree/main/template
 maintainers:
-- name: ThibautChoppy
-  url: https://github.com/ThibautChoppy
+- name: CloudToDoor
+  url: https://github.com/CloudToDoor

@@ -601,7 +601,7 @@ kubeconform, and the configurations the chart must refuse).
 
 | Name | Email | Url |
 | ---- | ------ | --- |
-| ThibautChoppy |  | <https://github.com/ThibautChoppy> |
+| CloudToDoor |  | <https://github.com/CloudToDoor> |
 
 ## Sources
 
