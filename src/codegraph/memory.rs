@@ -1656,10 +1656,13 @@ impl MemoryEngine {
         let norm_repo = filter.repo_id.map(str::trim).filter(|s| !s.is_empty());
 
         let fetch_cap = (cap * 3).clamp(cap, 50);
-        let lexical_hits = self
+        let lexical_hits: Vec<(CodeSymbol, f32)> = self
             .codegraph
             .search_symbols_fts_filtered(project_id, query, filter.clone(), fetch_cap)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(s, _)| s.kind != crate::codegraph::SymbolKind::Module)
+            .collect();
 
         let mut vector_hits: Vec<SemanticCodeHit> = Vec::new();
         if pack.inference.code_embeddings.is_enabled() {
@@ -1808,10 +1811,13 @@ impl MemoryEngine {
             language: filter.language,
             path_prefix: filter.path_prefix,
         };
-        let fts_code_hits = self
+        let fts_code_hits: Vec<(CodeSymbol, f32)> = self
             .codegraph
             .search_symbols_fts_filtered(project_id, query, sym_filter, fetch_cap)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(s, _)| s.kind != crate::codegraph::SymbolKind::Module)
+            .collect();
 
         let repo_slice: Vec<String> = filter
             .repo_id
