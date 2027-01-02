@@ -47,6 +47,7 @@ const MAX_ACTUAL_BYTES: usize = 4 * 1024;
 const MAX_EVIDENCE_BYTES: usize = 8 * 1024;
 const MAX_ENVIRONMENT_BYTES: usize = 1024;
 const MAX_REFERENCE_BYTES: usize = 96;
+const MAX_RESOLUTION_NOTE_BYTES: usize = 512;
 /// Un champ brut est d'abord coupé à ce multiple de sa limite : le travail des filtres reste
 /// borné, sans qu'un secret coupé au ras de la limite finale échappe au masquage.
 const RAW_INPUT_FACTOR: usize = 4;
@@ -107,15 +108,17 @@ const VULNERABILITY_TERMS: &[(&str, bool)] = &[
 
 const REPORT_COLUMNS: &str = "id, kind, status, fingerprint, title, component, severity, \
     trimtab_version, edition, body_markdown, redactions, audit_json, project_id, task_id, \
-    duplicate_of, created_by, created_at, published_url, published_by, published_at";
+    duplicate_of, created_by, created_at, published_url, published_by, published_at, \
+    resolved_by, resolved_at, resolution_note";
 /// Mêmes colonnes sans le corps ni l'audit : une liste n'a pas à transporter 20 Ko par ligne.
 const SUMMARY_COLUMNS: &str = "id, kind, status, fingerprint, title, component, severity, \
     trimtab_version, edition, '' AS body_markdown, redactions, 'null' AS audit_json, project_id, \
-    task_id, duplicate_of, created_by, created_at, published_url, published_by, published_at";
+    task_id, duplicate_of, created_by, created_at, published_url, published_by, published_at, \
+    resolved_by, resolved_at, resolution_note";
 
 /// Les deux requêtes de quota passent par l'index `(status, created_at)`.
 const COUNT_LAST_HOUR_SQL: &str = "SELECT COUNT(1) FROM trimtab_reports
-     WHERE status IN ('verified', 'published', 'rejected', 'duplicate')
+     WHERE status IN ('verified', 'published', 'rejected', 'duplicate', 'resolved', 'archived')
        AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')";
 const COUNT_PUBLISHABLE_LAST_DAY_SQL: &str = "SELECT COUNT(1) FROM trimtab_reports
      WHERE status IN ('verified', 'published')
@@ -238,6 +241,8 @@ pub enum ReportStatus {
     Rejected,
     Duplicate,
     Published,
+    Resolved,
+    Archived,
 }
 
 impl ReportStatus {
@@ -247,6 +252,17 @@ impl ReportStatus {
             Self::Rejected => "rejected",
             Self::Duplicate => "duplicate",
             Self::Published => "published",
+            Self::Resolved => "resolved",
+            Self::Archived => "archived",
+        }
+    }
+
+    /// Parse un statut de clôture administrateur (`resolved` ou `archived`).
+    pub fn from_resolution_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "resolved" | "resolu" | "clos" => Some(Self::Resolved),
+            "archived" | "archive" => Some(Self::Archived),
+            _ => None,
         }
     }
 
@@ -256,6 +272,8 @@ impl ReportStatus {
             "verified" => Self::Verified,
             "duplicate" => Self::Duplicate,
             "published" => Self::Published,
+            "resolved" => Self::Resolved,
+            "archived" => Self::Archived,
             _ => Self::Rejected,
         }
     }
@@ -336,6 +354,9 @@ pub struct TrimtabReport {
     pub published_url: Option<String>,
     pub published_by: Option<String>,
     pub published_at: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<String>,
+    pub resolution_note: Option<String>,
     /// `true` quand le lecteur n'a pas le droit de lire le contenu d'un signalement de sécurité.
     pub restricted: bool,
 }
@@ -717,8 +738,71 @@ impl ReportingEngine {
             report.project_id = None;
             report.task_id = None;
             report.published_url = None;
+            report.resolution_note = None;
         }
         report
+    }
+
+    /// Clôt (`resolved`) ou archive (`archived`) un rapport automatique résolu ou obsolète.
+    /// Strictement réservé aux administrateurs de l'instance (D010).
+    pub fn resolve_or_archive(
+        &self,
+        actor: &ActorContext,
+        report_id: &str,
+        target: ReportStatus,
+        note: Option<&str>,
+    ) -> Result<TrimtabReport, ReportError> {
+        if !self.licensing.is_admin(actor) {
+            return Err(ReportError::Forbidden(
+                "seul un administrateur peut clore ou archiver un rapport automatique".to_string(),
+            ));
+        }
+        if !matches!(target, ReportStatus::Resolved | ReportStatus::Archived) {
+            return Err(ReportError::Invalid(format!(
+                "statut de clôture invalide : '{}' (attendu : resolved ou archived)",
+                target.as_str()
+            )));
+        }
+        let existing = self.load(report_id)?;
+        let clean_note = note
+            .map(|raw| {
+                let stripped: String = raw
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\n')
+                    .collect();
+                let redacted = redact_secrets(&stripped);
+                let scrubbed = scrub_private_details(&redacted);
+                let (bounded, _) = truncate_utf8_bytes(&scrubbed.text, MAX_RESOLUTION_NOTE_BYTES);
+                bounded.trim().to_string()
+            })
+            .filter(|s| !s.is_empty());
+
+        if existing.status == target
+            && (clean_note.is_none() || existing.resolution_note == clean_note)
+        {
+            return Ok(existing);
+        }
+
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE trimtab_reports
+                 SET status = ?2,
+                     resolved_by = ?3,
+                     resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     resolution_note = COALESCE(?4, resolution_note)
+                 WHERE id = ?1",
+                params![report_id, target.as_str(), &actor.actor, clean_note],
+            )?;
+            Ok::<(), ReportError>(())
+        })?;
+        tracing::info!(
+            report = report_id,
+            status = target.as_str(),
+            by = %actor.actor,
+            "rapport Trimtab clos/archivé par un administrateur"
+        );
+        self.load(report_id)
     }
 
     /// Enregistre l'URL GitHub publiée par l'agent, après contrôle strict du canal.
@@ -1259,6 +1343,9 @@ fn map_report_row(row: &Row<'_>) -> rusqlite::Result<TrimtabReport> {
         published_url: row.get(17)?,
         published_by: row.get(18)?,
         published_at: row.get(19)?,
+        resolved_by: row.get(20)?,
+        resolved_at: row.get(21)?,
+        resolution_note: row.get(22)?,
         restricted: false,
     })
 }

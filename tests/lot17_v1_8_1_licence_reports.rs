@@ -275,11 +275,12 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names.len(), 52, "catalogue MCP : {names:?}");
+    assert_eq!(names.len(), 53, "catalogue MCP : {names:?}");
     for expected in [
         "report_trimtab_issue",
         "confirm_trimtab_report",
         "list_trimtab_reports",
+        "resolve_trimtab_report",
     ] {
         assert!(names.contains(&expected), "{expected} absent de tools/list");
     }
@@ -1448,4 +1449,173 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
         .await;
         assert_eq!(st, expected, "{out}");
     }
+}
+
+/// V1.20.1 : clôture (`resolved`) et archivage (`archived`) des rapports R-XXXX réservés aux
+/// administrateurs (HTTP + MCP), purge des secrets dans la note, libération de la déduplication,
+/// round-trip sauvegarde/restauration et vérification `packs/trimtab/design.yaml` en `read_only`.
+#[tokio::test]
+async fn admin_can_resolve_and_archive_reports_http_mcp_and_backup_roundtrip() {
+    let dir = tempdir().expect("tempdir");
+    let state = build_state(dir.path(), LicenseInfo::personal());
+    let app = router(state);
+
+    // 1. Pack `trimtab` déclare OpenPencil en mode `read_only: true`.
+    let (st, design) = send(
+        &app,
+        Method::GET,
+        "/v1/projects/trimtab/design/status",
+        HUMAN,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{design}");
+    assert_eq!(design["enabled"], true, "{design}");
+    assert_eq!(design["read_only"], true, "{design}");
+
+    // 2. Un agent dépose un rapport de bug vérifié (`verified`).
+    let (st, created) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(report_args("bug")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let report_id = created["report"]["id"].as_str().expect("id").to_string();
+    assert_eq!(created["report"]["status"], "verified");
+
+    // 3. Un agent (non-admin) ne peut ni clore en HTTP ni via MCP.
+    let (st, err_http) = send(
+        &app,
+        Method::POST,
+        &format!("/v1/system/reports/{report_id}/resolve"),
+        AGENT,
+        Some(json!({ "status": "resolved", "note": "tentative agent" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{err_http}");
+
+    let (is_err, err_mcp) = tool(
+        &app,
+        AGENT,
+        "resolve_trimtab_report",
+        json!({ "report_id": report_id, "status": "resolved" }),
+    )
+    .await;
+    assert!(
+        is_err,
+        "un agent non-admin ne doit pas pouvoir clore : {err_mcp}"
+    );
+
+    // 4. Statut cible inconnu refusé 400.
+    let (st, bad) = send(
+        &app,
+        Method::POST,
+        &format!("/v1/system/reports/{report_id}/resolve"),
+        HUMAN,
+        Some(json!({ "status": "deleted" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+
+    // 5. Un administrateur clôt le rapport en HTTP ; la note masque les secrets éventuels.
+    let (st, resolved) = send(
+        &app,
+        Method::POST,
+        &format!("/v1/system/reports/{report_id}/resolve"),
+        HUMAN,
+        Some(json!({
+            "status": "resolved",
+            "note": "Corrigé en v1.20.0 (token=ghp_1234567890abcdefghijklmnopqrstuvwx)"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{resolved}");
+    assert_eq!(resolved["status"], "resolved");
+    assert_eq!(resolved["resolved_by"], "test-human");
+    assert!(resolved["resolved_at"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    let note = resolved["resolution_note"].as_str().expect("note");
+    assert!(note.contains("Corrigé en v1.20.0"), "{note}");
+    assert!(
+        !note.contains("ghp_1234567890"),
+        "secret non masqué : {note}"
+    );
+
+    // Le détail ne propose plus d'instructions de publication.
+    let (st, detail) = send(
+        &app,
+        Method::GET,
+        &format!("/v1/system/reports/{report_id}"),
+        HUMAN,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{detail}");
+    assert!(detail["publish"].is_null(), "{detail}");
+
+    // 6. L'administrateur peut basculer en `archived` via l'outil MCP `resolve_trimtab_report`.
+    let (is_err, archived) = tool(
+        &app,
+        HUMAN,
+        "resolve_trimtab_report",
+        json!({
+            "report_id": report_id,
+            "status": "archived",
+            "note": "Archivé après vérification en production"
+        }),
+    )
+    .await;
+    assert!(!is_err, "{archived}");
+    assert_eq!(archived["status"], "archived");
+    assert_eq!(
+        archived["resolution_note"],
+        "Archivé après vérification en production"
+    );
+
+    // 7. Un rapport clos/archivé n'empêche pas la soumission d'un nouveau rapport si le bug revient.
+    let (st, resubmitted) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(report_args("bug")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{resubmitted}");
+    assert_eq!(resubmitted["report"]["status"], "verified");
+    assert_ne!(resubmitted["report"]["id"], report_id);
+
+    // 8. Export + restauration sauvegarde JSON conserve `resolved_by`, `resolved_at`, `resolution_note`.
+    let (st, snapshot_json) = send(&app, Method::GET, "/v1/admin/backup/export", HUMAN, None).await;
+    assert_eq!(st, StatusCode::OK, "{snapshot_json}");
+    let dir2 = tempdir().expect("tempdir2");
+    let app2 = router(build_state(dir2.path(), LicenseInfo::personal()));
+    let (st, restored) = send(
+        &app2,
+        Method::POST,
+        "/v1/admin/backup/restore",
+        HUMAN,
+        Some(json!({ "snapshot": snapshot_json, "replace": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    let (st, reloaded) = send(
+        &app2,
+        Method::GET,
+        &format!("/v1/system/reports/{report_id}"),
+        HUMAN,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reloaded}");
+    assert_eq!(reloaded["status"], "archived");
+    assert_eq!(reloaded["resolved_by"], "test-human");
+    assert_eq!(
+        reloaded["resolution_note"],
+        "Archivé après vérification en production"
+    );
 }

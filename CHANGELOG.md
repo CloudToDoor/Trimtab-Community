@@ -2,6 +2,24 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.20.1] — 2027-01-02
+
+### Ajouté — Clôture & archivage administrateur des rapports `R-XXXX` + OpenPencil `read_only` (Dogfooding)
+- **Migration `0011_v1_20_1_report_resolution.sql` (`src/storage/mod.rs`, `src/storage/backup.rs`)** :
+  - Extension du domaine `trimtab_reports.status` avec `resolved` et `archived` ;
+  - Colonnes de traçabilité `resolved_by`, `resolved_at` et `resolution_note` (incluses dans l'export/restauration JSON avec rétrocompatibilité ascendante `#[serde(default)]`).
+- **Moteur, API HTTP & MCP (`src/reporting/mod.rs`, `src/api/system_handlers.rs`, `src/api/openapi.rs`, `src/mcp/mod.rs` → 53 outils MCP)** :
+  - Nouvelle route `POST /v1/system/reports/{report_id}/resolve` (`status: "resolved" | "archived"`, `note` optionnelle purgée des secrets et détails privés) ;
+  - Nouvel outil MCP **`resolve_trimtab_report`** (`readOnlyHint: false`, `idempotentHint: true`) ;
+  - Contrôle d'autorité strict réservé aux administrateurs de l'instance (`403 Forbidden` pour tout agent non-admin ou `viewer` OIDC) ;
+  - Un rapport `resolved`/`archived` est retiré des compteurs « À publier », n'expose plus d'instructions de publication et libère la déduplication pour un éventuel retour ultérieur du bug.
+- **Interface Web 0-CDN (`src/ui/experience.js`, `src/ui/index.html`)** :
+  - Badges `Résolu` et `Archivé`, bandeau de traçabilité et bloc **Clôture administrateur** dans la modale de détail d'un rapport (*Licence & confiance*).
+- **Pack `packs/trimtab/` (`packs/trimtab/design.yaml`, `packs/trimtab/pack.yaml`)** :
+  - Activation du studio OpenPencil en mode **lecture seule strict** (`read_only: true`, repli `headless_stdio` sur `/design/trimtab`, 0 Mo RAM au repos).
+- **Tests (`tests/lot17_v1_8_1_licence_reports.rs`, `tests/docs_consistency.rs`)** :
+  - Non-régression complète HTTP, MCP, contrôle d'accès admin/agent/`viewer`, déduplication post-résolution et round-trip sauvegarde/restauration.
+
 ## [1.20.0] — 2027-01-02
 
 ### Ajouté — Précision AST 5 paliers, ponts inter-dépôts persistés, 4 outils MCP & banc d'évals (D029 Lot 3)

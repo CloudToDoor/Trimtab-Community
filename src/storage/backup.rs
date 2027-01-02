@@ -231,6 +231,12 @@ pub struct TrimtabReportRow {
     pub published_url: Option<String>,
     pub published_by: Option<String>,
     pub published_at: Option<String>,
+    #[serde(default)]
+    pub resolved_by: Option<String>,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub resolution_note: Option<String>,
     pub created_at: String,
 }
 
@@ -1228,7 +1234,7 @@ fn read_instance_state(conn: &Connection) -> Result<InstanceState, StorageError>
             "SELECT id, kind, status, fingerprint, title, component, severity, trimtab_version,
                     edition, body_markdown, redactions, audit_json, project_id, task_id,
                     duplicate_of, created_by, created_by_role, published_url, published_by,
-                    published_at, created_at
+                    published_at, resolved_by, resolved_at, resolution_note, created_at
              FROM trimtab_reports ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1253,7 +1259,10 @@ fn read_instance_state(conn: &Connection) -> Result<InstanceState, StorageError>
                 published_url: r.get(17)?,
                 published_by: r.get(18)?,
                 published_at: r.get(19)?,
-                created_at: r.get(20)?,
+                resolved_by: r.get(20)?,
+                resolved_at: r.get(21)?,
+                resolution_note: r.get(22)?,
+                created_at: r.get(23)?,
             })
         })?;
         collect_rows(rows)?
@@ -1310,9 +1319,9 @@ fn import_instance_state(
                 (id, kind, status, fingerprint, title, component, severity, trimtab_version,
                  edition, body_markdown, redactions, audit_json, project_id, task_id,
                  duplicate_of, created_by, created_by_role, published_url, published_by,
-                 published_at, created_at)
+                 published_at, resolved_by, resolved_at, resolution_note, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 report.id,
                 report.kind,
@@ -1334,6 +1343,9 @@ fn import_instance_state(
                 report.published_url,
                 report.published_by,
                 report.published_at,
+                report.resolved_by,
+                report.resolved_at,
+                report.resolution_note,
                 report.created_at,
             ],
         )?;

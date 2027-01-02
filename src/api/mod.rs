@@ -516,6 +516,10 @@ pub fn router(state: AppState) -> Router {
             post(system_handlers::confirm_report_published),
         )
         .route(
+            "/v1/system/reports/{report_id}/resolve",
+            post(system_handlers::resolve_report),
+        )
+        .route(
             "/v1/system/preferences",
             get(admin_handlers::get_instance_preferences),
         )

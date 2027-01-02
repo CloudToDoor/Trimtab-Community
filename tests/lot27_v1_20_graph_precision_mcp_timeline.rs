@@ -532,12 +532,12 @@ pub fn run_d029_hybrid_search() -> usize {
     assert_eq!(st_link, StatusCode::OK, "{linked}");
     assert_eq!(linked["task_id"], task_id);
 
-    // Catalogue MCP : 52 outils pour `agent`, dont les 4 nouveaux outils annotés `readOnlyHint: true`.
+    // Catalogue MCP : 53 outils pour `agent`, dont les 4 nouveaux outils annotés `readOnlyHint: true`.
     let agent_list = mcp_call(&app, "agent", "tools/list", json!({})).await?;
     let agent_tools = agent_list["result"]["tools"]
         .as_array()
         .ok_or("agent tools array")?;
-    assert_eq!(agent_tools.len(), 52);
+    assert_eq!(agent_tools.len(), 53);
 
     let new_tools = [
         "graph_blast_radius",

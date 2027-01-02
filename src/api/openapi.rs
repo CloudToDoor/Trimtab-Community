@@ -593,6 +593,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/system/reports/{report_id}/resolve",
+        &[(
+            "post",
+            "Clôt (resolved) ou archive (archived) un rapport automatique résolu ou obsolète (réservé aux administrateurs ; 403 sinon)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/projects",
         &[(
             "post",

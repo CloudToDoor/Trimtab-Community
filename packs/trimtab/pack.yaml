@@ -8,3 +8,4 @@ files:
   rules: rules.yaml
   inference: inference.yaml
   repos: repos.yaml
+  design: design.yaml

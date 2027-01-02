@@ -14,7 +14,7 @@
 | **4. VPS / serveur d'équipe / Kubernetes** | Linux `x86_64` | 4 Go+ | Intermédiaire | Voir [`deploy/README.md`](../deploy/README.md) |
 
 > [!tip] Pas besoin de GPU ni d'API payante
-> Trimtab fonctionne **à 100 % en mode `TRIMTAB_LLM_MODE=off`** : tâches, portes, validations humaines, graphe de code AST 9 langages, recherche lexicale FTS5/BM25, vaults Obsidian et 52 outils MCP tournent sans aucun modèle IA. Vous pourrez brancher LM Studio, Ollama ou un provider cloud plus tard si vous le souhaitez.
+> Trimtab fonctionne **à 100 % en mode `TRIMTAB_LLM_MODE=off`** : tâches, portes, validations humaines, graphe de code AST 9 langages, recherche lexicale FTS5/BM25, vaults Obsidian et 53 outils MCP tournent sans aucun modèle IA. Vous pourrez brancher LM Studio, Ollama ou un provider cloud plus tard si vous le souhaitez.
 
 ---
 
@@ -31,7 +31,7 @@ cd Trimtab-Community
 docker compose -f deploy/compose/compose.yaml up -d --wait
 ```
 
-Docker télécharge l'image officielle pré-compilée (`ghcr.io/cloudtodoor/trimtab-community:v1.20.0`) et démarre Trimtab + Qdrant en mode durci.
+Docker télécharge l'image officielle pré-compilée (`ghcr.io/cloudtodoor/trimtab-community:v1.20.1`) et démarre Trimtab + Qdrant en mode durci.
 
 ### Option B — Depuis le `compose.yaml` de la racine (si vous voulez personnaliser `.env`)
 
@@ -177,7 +177,7 @@ docker compose -f deploy/compose/compose.yaml exec trimtab trimtab doctor
 | Élément | Valeur par défaut | Rôle |
 |---|---|---|
 | **Interface Web & API** | `http://127.0.0.1:7420/` | Poste de pilotage, tâches, graphe, admin |
-| **Endpoint MCP agents** | `http://127.0.0.1:7420/mcp` | 52 outils MCP pour vos agents IA |
+| **Endpoint MCP agents** | `http://127.0.0.1:7420/mcp` | 53 outils MCP pour vos agents IA |
 | **Santé / Métriques** | `/healthz` · `/metrics` | Sonde JSON + métriques Prometheus |
 | **Volume `trimtab_data`** | `/data` (dans le conteneur) | Base SQLite WAL (`trimtab.db`), packs édités dans l'UI (`/data/packs`), sauvegardes (`/data/backups`) |
 | **Volume `qdrant_storage`** | `/qdrant/storage` | Index vectoriels Qdrant (reconstructibles par réindexation) |

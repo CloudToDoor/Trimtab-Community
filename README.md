@@ -8,10 +8,10 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.20.0-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.20.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.20.1-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.20.1"></a>
   <a href="https://github.com/CloudToDoor/Trimtab-Community/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CloudToDoor/Trimtab-Community/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
-  <img src="https://img.shields.io/badge/MCP-52%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 52 outils">
+  <img src="https://img.shields.io/badge/MCP-53%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 53 outils">
   <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
@@ -349,7 +349,7 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (52 outils agents IA, annotés `ToolAnnotations` + filtrage `viewer`)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (53 outils agents IA, annotés `ToolAnnotations` + filtrage `viewer`)** : `http://127.0.0.1:7420/mcp`
 
 Au premier lancement, l'interface affiche l'accueil en 4 étapes (édition, conditions d'usage, rapport automatique). Un humain l'accepte une fois ; il se relit ensuite depuis la vue **Licence & confiance**.
 
@@ -584,7 +584,7 @@ Trimtab fait partie de l'écosystème **CloudToDoor** — une suite d'outils d'I
 
 | Dépôt | Visibilité & licence | Rôle |
 |---|---|---|
-| **[`CloudToDoor/Trimtab-Community`](https://github.com/CloudToDoor/Trimtab-Community)** | `PUBLIC` · `PolyForm Noncommercial 1.0.0` (ou licence commerciale) | Moteur complet de gouvernance multi-agents, graphe AST 9 langages, Hybrid Search FTS5+RRF, 52 outils MCP, Studio Design OpenPencil, exécution distante Zero Trust, compagnon `trimtab-sync` |
+| **[`CloudToDoor/Trimtab-Community`](https://github.com/CloudToDoor/Trimtab-Community)** | `PUBLIC` · `PolyForm Noncommercial 1.0.0` (ou licence commerciale) | Moteur complet de gouvernance multi-agents, graphe AST 9 langages, Hybrid Search FTS5+RRF, 53 outils MCP, Studio Design OpenPencil, exécution distante Zero Trust, compagnon `trimtab-sync` |
 | **[`CloudToDoor/Trimtab-Library`](https://github.com/CloudToDoor/Trimtab-Library)** | `PUBLIC` · `Apache-2.0 OR MIT` | Socle Rust pur partagé (6 crates sans `unsafe` : `trimtab-core`, `trimtab-auth`, `trimtab-retrieval`, `trimtab-observability`, `trimtab-telemetry`, `trimtab-ui-kit`) |
 | **Trimtab Enterprise** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Trio modulaire **Map · Watch · Compass** + **Company Brain** (corrélation Watch ↔ Code, dossiers de preuves scellés Post-Quantique hybride `Ed25519 + ML-DSA-65 + SHA-512`, baux d'écriture Vault couplés à l'autorité) |
 | **Trimtab Bridge** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Plan de contrôle de flotte Zero Trust & politiques signées PQC hybrides multi-instances |

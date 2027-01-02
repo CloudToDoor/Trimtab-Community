@@ -22,6 +22,7 @@ const MIGRATION_0008: &str = include_str!("../../migrations/0008_v1_12_vault_git
 const MIGRATION_0009: &str = include_str!("../../migrations/0009_v1_19_hybrid_fts5.sql");
 const MIGRATION_0010: &str =
     include_str!("../../migrations/0010_v1_20_graph_precision_and_timeline.sql");
+const MIGRATION_0011: &str = include_str!("../../migrations/0011_v1_20_1_report_resolution.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -699,6 +700,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             MIGRATION_0010,
             false,
         ),
+        ("0011_v1_20_1_report_resolution", MIGRATION_0011, true),
     ];
     for &(version, sql, needs_fk_off) in migrations {
         let exists: i64 = conn.query_row(
@@ -884,6 +886,7 @@ mod tests {
                 "0008_v1_12_vault_git_cache".to_string(),
                 "0009_v1_19_hybrid_fts5".to_string(),
                 "0010_v1_20_graph_precision_and_timeline".to_string(),
+                "0011_v1_20_1_report_resolution".to_string(),
             ]
         );
     }
