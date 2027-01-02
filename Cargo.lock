@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "1.18.1"
+version = "1.19.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3014,11 +3014,22 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "trimtab-retrieval",
+]
+
+[[package]]
+name = "trimtab-retrieval"
+version = "0.3.0"
+source = "git+https://github.com/CloudToDoor/Trimtab-Library?tag=v0.3.0#d9f56a91044b5decb53d8a9979ab360d054716c0"
+dependencies = [
+ "hex",
+ "serde",
+ "sha2",
 ]
 
 [[package]]
 name = "trimtab-sync"
-version = "1.18.1"
+version = "1.19.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

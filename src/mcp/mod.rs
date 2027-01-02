@@ -502,9 +502,21 @@ async fn execute_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(8);
+            let filter = crate::codegraph::MemorySearchFilter {
+                repo_id: opt_str(args, "repo_id"),
+                vault_id: opt_str(args, "vault_id"),
+                vault_role: opt_str(args, "vault_role"),
+                language: opt_str(args, "language"),
+                path_prefix: opt_str(args, "path_prefix"),
+                doc_type: opt_str(args, "doc_type"),
+                include_superseded: args
+                    .get("include_superseded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            };
             let res = state
                 .memory
-                .hybrid_search(project_id, query, limit)
+                .hybrid_search_filtered(project_id, query, &filter, limit)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!(res))
@@ -1862,7 +1874,7 @@ fn knowledge_tools_catalog() -> Value {
         },
         {
             "name": "memory_search",
-            "description": "Recherche hybride Qdrant (vault Obsidian + code) complétée par le graphe SQLite.",
+            "description": "Recherche hybride RRF (SQLite FTS5/BM25 + Qdrant cosinus + pondération d'autorité) sur les vaults Obsidian et le graphe de code, avec filtres structurés Niveau 6.",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1875,7 +1887,14 @@ fn knowledge_tools_catalog() -> Value {
                 "properties": {
                     "project_id": { "type": "string" },
                     "query": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer" },
+                    "repo_id": { "type": "string", "description": "Filtre les symboles code par dépôt." },
+                    "vault_id": { "type": "string", "description": "Filtre les notes par identifiant de vault." },
+                    "vault_role": { "type": "string", "description": "Filtre les notes par rôle de vault (ex. docs, decisions)." },
+                    "language": { "type": "string", "description": "Filtre les symboles code par langage (ex. rust, typescript)." },
+                    "path_prefix": { "type": "string", "description": "Filtre notes et code par préfixe de chemin relatif." },
+                    "doc_type": { "type": "string", "description": "Filtre les notes par type frontmatter (ex. decisions, architecture, etude)." },
+                    "include_superseded": { "type": "boolean", "description": "Inclut les notes marquées superseded/archived (false par défaut)." }
                 }
             }
         },

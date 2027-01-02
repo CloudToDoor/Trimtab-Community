@@ -8,6 +8,7 @@ use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior}
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use trimtab_retrieval::{build_fts5_match_query, tokenize_identifiers};
 
 use crate::codegraph::parser::parse_source;
 use crate::codegraph::reindex_jobs::{path_is_ignored, ReindexPhase, RepoTracker};
@@ -726,6 +727,83 @@ impl CodeGraphEngine {
         )
     }
 
+    /// Recherche lexicale BM25 via SQLite FTS5 (`code_symbols_fts`) avec filtres structurés
+    /// (`repo_id`, `language`, `path_prefix`), et repli automatique sur `LIKE` si FTS5 ne retourne
+    /// aucun résultat (ex. sous-chaîne interne courte). Retourne `(symbole, score_bm25_positif)`.
+    pub fn search_symbols_fts_filtered(
+        &self,
+        project_id: &str,
+        query: &str,
+        filter: SymbolSearchFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<(CodeSymbol, f32)>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let max_rows = clamp_limit(limit);
+        let repo_opt = filter.repo_id.map(str::trim).filter(|s| !s.is_empty());
+        let lang_opt = filter
+            .language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let path_like = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| format!("{}%", p.replace('\\', "/").trim_start_matches('/')));
+
+        if let Some(fts_query) = build_fts5_match_query(query) {
+            let fts_hits = self.db.with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                                s.name, s.qualified_name, s.signature, s.visibility,
+                                s.start_line, s.end_line, s.doc_comment,
+                                (-bm25(code_symbols_fts, 10.0, 8.0, 3.0, 2.0, 2.0, 1.5)) AS rank_score
+                         FROM code_symbols_fts
+                         JOIN code_symbols s ON s.id = code_symbols_fts.rowid
+                         JOIN code_files f ON f.id = s.file_id
+                         WHERE code_symbols_fts MATCH ?1
+                           AND s.project_id = ?2
+                           AND (?3 IS NULL OR s.repo_id = ?3)
+                           AND (?4 IS NULL OR LOWER(f.language) = ?4)
+                           AND (?5 IS NULL OR f.path LIKE ?5)
+                         ORDER BY (LOWER(s.name) = LOWER(?6)) DESC, rank_score DESC, s.qualified_name ASC
+                         LIMIT ?7",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt
+                    .query_map(
+                        params![
+                            fts_query,
+                            project_id,
+                            repo_opt,
+                            lang_opt,
+                            path_like,
+                            query.trim(),
+                            max_rows
+                        ],
+                        |row| {
+                            let sym = map_symbol_row(row)?;
+                            let score: f64 = row.get(13)?;
+                            Ok((sym, score as f32))
+                        },
+                    )
+                    .map_err(StorageError::from)?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row.map_err(StorageError::from)?);
+                }
+                Ok::<_, CodeGraphError>(out)
+            })?;
+            if !fts_hits.is_empty() {
+                return Ok(fts_hits);
+            }
+        }
+
+        let fallback = self.search_symbols_filtered(project_id, query, filter, limit)?;
+        Ok(fallback.into_iter().map(|s| (s, 1.0_f32)).collect())
+    }
+
     /// Recherche exacte/sous-chaîne bornée avec filtres `repo_id`, `language` et `path_prefix`.
     pub fn search_symbols_filtered(
         &self,
@@ -762,7 +840,13 @@ impl CodeGraphEngine {
                        AND (?2 IS NULL OR s.repo_id = ?2)
                        AND (?3 IS NULL OR LOWER(f.language) = ?3)
                        AND (?4 IS NULL OR f.path LIKE ?4)
-                       AND (s.name LIKE ?5 OR s.qualified_name LIKE ?5 OR f.path LIKE ?5)
+                       AND (
+                            s.name LIKE ?5
+                            OR s.qualified_name LIKE ?5
+                            OR f.path LIKE ?5
+                            OR s.signature LIKE ?5
+                            OR COALESCE(s.doc_comment, '') LIKE ?5
+                       )
                      ORDER BY (s.name = ?6) DESC, s.qualified_name ASC
                      LIMIT ?7",
                 )
@@ -1314,9 +1398,14 @@ fn replace_file_graph(
             (project_id, repo_id, file_id, kind, name, qualified_name, signature, visibility, start_line, end_line, doc_comment)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
+    let mut fts_stmt = tx.prepare_cached(
+        "INSERT INTO code_symbols_fts (rowid, name, qualified_name, signature, doc_comment, file_path, tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
     for sym in &parsed.symbols {
         let start_line = i64::try_from(sym.start_line).unwrap_or(1);
         let end_line = i64::try_from(sym.end_line).unwrap_or(start_line);
+        let doc_str = sym.doc_comment.as_deref().unwrap_or("");
         sym_stmt.execute(params![
             info.project_id,
             info.repo_id,
@@ -1331,6 +1420,20 @@ fn replace_file_graph(
             sym.doc_comment,
         ])?;
         let sym_id = tx.last_insert_rowid();
+        let token_bag = tokenize_identifiers(&format!(
+            "{} {} {} {} {}",
+            sym.name, sym.qualified_name, sym.signature, doc_str, info.rel_path
+        ))
+        .join(" ");
+        fts_stmt.execute(params![
+            sym_id,
+            sym.name,
+            sym.qualified_name,
+            sym.signature,
+            doc_str,
+            info.rel_path,
+            token_bag,
+        ])?;
         qname_to_id.insert(sym.qualified_name.as_str(), sym_id);
     }
 

@@ -2,6 +2,21 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.19.0] — 2027-01-02
+
+### Ajouté — Hybrid Search FTS5/BM25 + RRF, ingestion Vault sans perte & filtres Niveau 6 (D029 Lot 2)
+- **Socle partagé `trimtab-retrieval` (`CloudToDoor/Trimtab-Library v0.3.0`)** : intégration dans `Cargo.toml` du crate partagé `Apache-2.0 OR MIT` sans duplication avec `Trimtab-Enterprise`.
+- **Ingestion Vault Obsidian sans perte (`src/codegraph/memory.rs`)** :
+  - Correction de la troncature silencieuse à 1 200 caractères par section Markdown dans `split_markdown_sections` : découpage en sous-chunks glissants avec chevauchement (180 chars), respect des blocs de code clôturés, conservation exacte de `start_line..=end_line`, `section_path` et du frontmatter YAML (`type`, `status`, `updated`, `superseded_by`) dans Qdrant et `VaultHit`.
+- **Index SQLite FTS5/BM25 (`migrations/0009_v1_19_hybrid_fts5.sql`, `src/codegraph/store.rs`, `src/codegraph/memory.rs`)** :
+  - Tables `vault_chunks` + `vault_chunks_fts` (triggers SQLite synchronisés, `unicode61 remove_diacritics 2 tokenchars '-_'` préservant les codes exacts `P-017`, `D027`, `TRIMTAB_*`) et `code_symbols_fts` (avec backfill idempotent et trigger de purge `ON DELETE CASCADE`).
+  - Recherche lexicale BM25 opérationnelle sur le vault même lorsque `docs_embeddings` est `off`.
+- **Vraie fusion hybride parallèle RRF + pondération d'autorité** :
+  - `hybrid_search_filtered`, `semantic_code_search` et `enrich_task_context_with` fusionnent désormais en parallèle **SQLite FTS5/BM25** et **Qdrant cosinus** via *Reciprocal Rank Fusion* (`RRF`), avec priorisation des décisions actives (`04-Decisions/` > `07-Sujets/`) et exclusion par défaut des notes `superseded`/`archived`.
+- **Filtres structurés Niveau 6 sur `memory_search` (MCP & HTTP)** :
+  - Nouveaux paramètres optionnels rétrocompatibles : `repo_id`, `vault_id`, `vault_role`, `language`, `path_prefix`, `doc_type` et `include_superseded` (`false` par défaut).
+- **Tests de non-régression** : nouvelle suite `tests/lot26_v1_19_hybrid_fts5_rrf.rs` (section > 4 500 chars sans troncature, scénario `P-017` vs `P-071` face à un Qdrant biaisé, autorité/`superseded_by`, FTS5 hors ligne, filtres MCP & HTTP).
+
 ## [1.18.1] — 2026-12-21
 
 ### Sécurité & Corrigé
