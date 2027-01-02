@@ -1,5 +1,7 @@
 ---
 type: accueil
+status: active
+updated: "2027-01-02"
 projet: "{{PROJECT_NAME}}"
 project_id: "{{PROJECT_ID}}"
 ---

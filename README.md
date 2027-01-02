@@ -97,11 +97,11 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | **8. Réindexation suivie, incrémentale et administrable (V1.9.0 / V1.11.0)** | Jobs de fond sans bloquer le serveur (lots courts, `/healthz` hors verrou), `reindex_on_boot: false` par défaut, pré-contrôle `git ls-remote` sur `HEAD` + empreinte des filtres (`skipped_unchanged: true`), tolérance `codegraph.optional: true`, purge des curseurs orphelins, SSE, métriques `/metrics` par dépôt et administration auditée. |
 | **9. Déploiements from scratch durcis (V1.10.0)** | Trois chemins prêts à l'emploi et rejoués en CI ([`deploy/`](deploy/README.md)) : Docker Compose local sans compilation, rôle Ansible distant (HTTPS Caddy optionnel + sauvegarde systemd) et chart Helm Kubernetes (PSA `restricted`, NetworkPolicies), avec image `ghcr.io` (SBOM + provenance) et chart OCI. |
 | **10. Sobriété MCP, cycle de vie étendu, packs à chaud & onboarding (V1.11.0 / V1.11.1)** | `list_tasks` compact par défaut, `get_task_context` avec règles toujours actives et filtrage par domaines, `claim_task(takeover: true)`, `reject_wait`, `cancel_task` (`annulee`), profils `doc`/`pilotage`, overlay éditable sans toucher `/config/packs:ro`, import direct `.yaml` / `pack/` dans l'UI (contrôle zéro-secret D010), `SIGHUP`, `trimtab reload-packs`, et **kit complet d'onboarding projet** (Bootstrap v2 Tour 0, pré-prompt IA, scripts Bash/PowerShell `--git-dir` hors cloud + Compose `git-sync` distant, prompt **Check Total / Preflight**). |
-| **11. Vault Git natif, `trimtab init --remote`, annotations MCP & ergonomie (V1.12.0)** | **Vaults Obsidian Git natifs** dans `pack.yaml` (`vaults[].git_url`, `branch`, `token_env` via `*_FILE`, `subdir`, clones éphémères `EphemeralWorkspace` + cache SQLite WAL `<1 ms`, `refresh=true`, indexation Qdrant sans sidecar `git-sync`), **CLI `trimtab init --remote <url>`** (bootstrap dépôt code, vault `--git-dir` hors cloud, pack YAML et scripts sync), **`ToolAnnotations` MCP explicites sur les 48 outils**, **projet par défaut configurable** + noms humains lisibles + écran de connexion épuré, et **résolution automatique du nœud racine** dans `design_screenshot`. |
-| **12. Rôle OIDC `viewer` lecture seule & socle OSS assaini (V1.18.0)** | Rôle OIDC strict **`viewer`** (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`) : accès complet en lecture sur l'UI, l'API et le MCP (`readOnlyHint: true` filtré sur `tools/list` et `tools/call`), `HTTP 403` sur toute mutation ; alignement du scoping OIDC `sub:` sur `claim_task` ; marge anti-dérive d'horloge `trimtab-sync` Zitadel ; édition publique **Trimtab-Community** 100 % agnostique et étanche (retrait complet du code propriétaire Bridge/Enterprise). |
-| **13. Hybrid Search FTS5 + RRF & Vault sans perte (V1.19.0, D029)** | Consommation du socle partagé [`trimtab-retrieval`](https://github.com/CloudToDoor/Trimtab-Library) (`v0.3.0`, `Apache-2.0 OR MIT`) : découpage Markdown glissant sans perte (`start_line..=end_line`, `section_path`, frontmatter YAML & pondération d'autorité), tables SQLite **FTS5/BM25** (`code_symbols_fts`, `vault_chunks_fts` opérationnel même en `docs_embeddings: off`), fusion parallèle **Reciprocal Rank Fusion (RRF)** avec Qdrant et filtres structurés Niveau 6 sur `memory_search` MCP & HTTP (`repo_id`, `vault_id`, `vault_role`, `language`, `path_prefix`, `doc_type`, `include_superseded`). |
-| **14. Graphe AST précis 5 paliers, ponts persistés, timeline & évals (V1.20.0, D029)** | Résolution AST à 5 niveaux de confiance (`exact`, `same_file`, `imported`, `unique_name`, `ambiguous` exclu des faux appelants), ponts inter-dépôts persistés (`code_cross_edges`) traversés par `graph_impact` et `graph_blast_radius`, liens tâche ↔ symbole (`task_symbol_links`), **4 nouveaux outils MCP lecture seule** (`graph_blast_radius`, `graph_semantic_drift`, `graph_bridges`, `knowledge_timeline` → **52 outils MCP**) compatibles OIDC `viewer`, routes HTTP dédiées et banc d'évaluation retrieval déterministe (`Recall@5`, `MRR`, zéro fuite `superseded`). |
-| **15. Compagnon local `trimtab-sync` (V1.13.0, D022)** | **1 seul binaire léger Rust (`trimtab-sync`)** remplaçant toutes les tâches planifiées Windows en usage Trimtab déporté : icône **System Tray Windows** + 1 seule entrée au démarrage de session, **UI Web locale Apple HIG** (`127.0.0.1:7421`, 0 CDN, temps réel SSE, défense CSRF/Host/Origin), gestion unifiée des **Vaults Obsidian (`--git-dir` hors cloud) et dépôts Git code** (*file watcher* debouncé + intervalle réglable + zéro force-push D013), **migration 1-clic** des anciennes tâches `TrimtabVaultSync-*`, et notification `?refresh=true` vers le serveur Trimtab distant. Binaires `.exe` Windows et Linux publiés dans les GitHub Releases. |
+| **11. Vault Git natif, `trimtab init --remote`, annotations MCP & ergonomie (V1.12.0)** | **Vaults Obsidian Git natifs** dans `pack.yaml` (`vaults[].git_url`, `branch`, `token_env` via `*_FILE`, `subdir`, clones éphémères `EphemeralWorkspace` + cache SQLite WAL `<1 ms`, `refresh=true`, indexation Qdrant sans sidecar `git-sync`), **CLI `trimtab init --remote <url>`** (bootstrap dépôt code, vault `--git-dir` hors cloud, pack YAML et scripts sync), **`ToolAnnotations` MCP explicites sur 100 % des outils**, **projet par défaut configurable** + noms humains lisibles + écran de connexion épuré, et **résolution automatique du nœud racine** dans `design_screenshot`. |
+| **12. Compagnon local `trimtab-sync` (V1.13.0 – V1.17.0, D022)** | **1 seul binaire léger Rust (`trimtab-sync`)** remplaçant toutes les tâches planifiées Windows en usage Trimtab déporté : icône **System Tray Windows** + démarrage HKCU sans UAC (zéro console flash), **UI Web locale Apple HIG** (`127.0.0.1:7421`, 0 CDN, SSE, défense CSRF/Host/Origin), authentification OIDC Zitadel JWT Profile (`*_FILE`), gestion unifiée des **Vaults Obsidian (`--git-dir` hors cloud) et dépôts Git code** (*file watcher* debouncé + zéro force-push D013) et notification `?refresh=true`. Binaires `.exe` Windows et Linux publiés dans les GitHub Releases. |
+| **13. Rôle OIDC `viewer` lecture seule, *fail-closed* & socle OSS étanche (V1.18.0 – V1.18.1)** | Rôle OIDC strict **`viewer`** (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`) : accès complet en lecture sur l'UI, l'API et le MCP (`readOnlyHint: true` filtré sur `tools/list` et `tools/call`), `HTTP 403` sur toute mutation ; mode OIDC ***fail-closed*** (`HTTP 403 oidc_role_required` si aucun rôle reconnu) + support Zitadel Machine User (`userinfo` cache 30 s) ; alignement du scoping OIDC `sub:` sur `claim_task` ; édition publique **Trimtab-Community** 100 % agnostique et étanche. |
+| **14. Hybrid Search FTS5 + RRF & Vault sans perte (V1.19.0, D029)** | Consommation du socle partagé [`trimtab-retrieval`](https://github.com/CloudToDoor/Trimtab-Library) (`v0.3.0`, `Apache-2.0 OR MIT`) : découpage Markdown glissant sans perte (`start_line..=end_line`, `section_path`, frontmatter YAML & pondération d'autorité), tables SQLite **FTS5/BM25** (`code_symbols_fts`, `vault_chunks_fts` opérationnel même en `docs_embeddings: off`), fusion parallèle **Reciprocal Rank Fusion (RRF)** avec Qdrant et filtres structurés Niveau 6 sur `memory_search` MCP & HTTP (`repo_id`, `vault_id`, `vault_role`, `language`, `path_prefix`, `doc_type`, `include_superseded`). |
+| **15. Graphe AST précis 5 paliers, ponts persistés, timeline & évals (V1.20.0, D029)** | Résolution AST à 5 niveaux de confiance (`exact`, `same_file`, `imported`, `unique_name`, `ambiguous` exclu des faux appelants), ponts inter-dépôts persistés (`code_cross_edges`) traversés par `graph_impact` et `graph_blast_radius`, liens tâche ↔ symbole (`task_symbol_links`), **4 nouveaux outils MCP lecture seule** (`graph_blast_radius`, `graph_semantic_drift`, `graph_bridges`, `knowledge_timeline` → **52 outils MCP**) compatibles OIDC `viewer`, routes HTTP OpenAPI 3.1 dédiées et banc d'évaluation retrieval déterministe (`Recall@5 = 0.950`, `MRR = 0.925`, `0 %` fuite `superseded`). |
 
 ---
 
@@ -340,7 +340,7 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (48 outils agents IA, annotés `ToolAnnotations`)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (52 outils agents IA, annotés `ToolAnnotations` + filtrage `viewer`)** : `http://127.0.0.1:7420/mcp`
 
 Au premier lancement, l'interface affiche l'accueil en 4 étapes (édition, conditions d'usage, rapport automatique). Un humain l'accepte une fois ; il se relit ensuite depuis la vue **Licence & confiance**.
 
@@ -483,6 +483,32 @@ Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienve
 - **Rôle OIDC `viewer` lecture seule strict (V1.18.0)** : attribuez le rôle `viewer` (`TRIMTAB_OIDC_VIEWER_ROLE`, défaut `viewer`) pour consulter le poste de pilotage, l'API et les outils MCP en lecture seule (`readOnlyHint: true`) sans pouvoir créer, modifier, réindexer, exécuter ou administrer (`HTTP 403 Forbidden`, principe de moindre privilège).
 - **RFC & gouvernance des versions** : politique SemVer en lockstep ([`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md)). Les fonctions commerciales de contrôle de flotte et d'observabilité temps réel sont développées dans des dépôts privés dédiés de l'écosystème CloudToDoor.
 
+### K. Context Engineering, Hybrid Search FTS5 + RRF, Graphe AST 5 paliers & Banc d'évals (V1.19.0 – V1.20.0)
+Trimtab s'appuie sur le socle partagé [`trimtab-retrieval`](https://github.com/CloudToDoor/Trimtab-Library) (`v0.3.0`, `Apache-2.0 OR MIT`) pour servir aux agents un contexte **précis, traçable et mesuré** — même sans LLM actif (`docs_embeddings: off`) :
+- **Hybrid Search FTS5/BM25 + Qdrant → RRF** : les codes exacts (`P-017`, `D027`, `TRIMTAB_*`) et les fins de longues sections Markdown (> 4 500 chars, sous-chunks glissants avec `start_line..=end_line`) sont retrouvés sans troncature ; les décisions actives (`04-Decisions/`) priment sur les études (`07-Sujets/`) et les notes `superseded` sont filtrées par défaut.
+- **Graphe AST 5 paliers & ponts persistés (`code_cross_edges`)** : chaque arête AST porte un niveau de confiance (`exact | same_file | imported | unique_name | ambiguous`), éliminant les faux appelants sur les noms génériques (`new`, `init`, `run`) tout en traversant les dépôts dans `graph_impact` et `graph_blast_radius`.
+- **4 nouveaux outils MCP `readOnlyHint: true` (compatibles OIDC `viewer`)** : `graph_blast_radius`, `graph_semantic_drift`, `graph_bridges` et `knowledge_timeline` (frise chronologique canonique avec `EvidenceCitation[]` et `bundle_sha256` déterministe).
+
+```bash
+# Recherche hybride filtrée Niveau 6 (FTS5/BM25 + Qdrant -> RRF, sans notes superseded par défaut)
+curl "http://127.0.0.1:7420/v1/projects/<projet>/memory/search?q=P-017&doc_type=operations&include_superseded=false&limit=5"
+
+# Onde d'impact multi-dépôts, ponts persistés et frise chronologique avec empreinte SHA-256
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/blast-radius?target=verify_bearer_token&depth=2"
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/bridges?limit=50"
+curl "http://127.0.0.1:7420/v1/projects/<projet>/knowledge/timeline?q=D029&limit=20"
+
+# Relier explicitement une tâche à un symbole AST / commit (refusé 403 pour viewer)
+curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/tasks/<task_id>/symbol-links \
+  -H "Content-Type: application/json" \
+  -d '{"symbol_qname":"src/security/oidc.rs::verify_bearer_token","repo_id":"main","link_kind":"touched"}'
+
+# Banc d'évaluation retrieval déterministe CI (Recall@5=0.950, MRR=0.925, NDCG@5=0.932, 0 % fuite superseded)
+cargo test --test retrieval_eval_bench -- --nocapture
+# Optionnel : rejouer les 20 requêtes en vrai mode hybride contre LM Studio local (ex. bge-m3)
+cargo test --test retrieval_eval_bench eval_bench_live_lmstudio_hybrid -- --ignored --nocapture
+```
+
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>
 
@@ -546,9 +572,17 @@ La CI GitHub Actions rejoue ces contrôles, audite les dépendances (`cargo audi
 ## Écosystème CloudToDoor
 
 Trimtab est développé et maintenu par **Thibaut CHOPPY**, fondateur de **[CloudToDoor](https://cloudtodoor.fr)** — une plateforme d'IA souveraine & Cloud Zero-Trust conçue en Rust à Paris :
+
+| Dépôt | Visibilité & licence | Rôle |
+|---|---|---|
+| **[`CloudToDoor/Trimtab-Community`](https://github.com/CloudToDoor/Trimtab-Community)** | `PUBLIC` · `PolyForm Noncommercial 1.0.0` (ou licence commerciale) | Moteur complet de gouvernance multi-agents, graphe AST 9 langages, Hybrid Search FTS5+RRF, 52 outils MCP, Studio Design OpenPencil, exécution distante Zero Trust, compagnon `trimtab-sync` |
+| **[`CloudToDoor/Trimtab-Library`](https://github.com/CloudToDoor/Trimtab-Library)** | `PUBLIC` · `Apache-2.0 OR MIT` | Socle Rust pur partagé (6 crates sans `unsafe` : `trimtab-core`, `trimtab-auth`, `trimtab-retrieval`, `trimtab-observability`, `trimtab-telemetry`, `trimtab-ui-kit`) |
+| **Trimtab Enterprise** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Trio modulaire **Map · Watch · Compass** + **Company Brain** (corrélation Watch ↔ Code, dossiers de preuves scellés Post-Quantique hybride `Ed25519 + ML-DSA-65 + SHA-512`, baux d'écriture Vault couplés à l'autorité) |
+| **Trimtab Bridge** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Plan de contrôle de flotte Zero Trust & politiques signées PQC hybrides multi-instances |
+
 - **Sobriété & ingénierie Rust (EROM)** : empreinte mémoire minimale, zéro dépendance superflue, du poste local au cluster Kubernetes européen ;
-- **Zero-Trust natif** : identités fédérées OIDC/Zitadel, secrets isolés OpenBao (`*_FILE`), contrôle humain non contournable ;
-- **IA ouverte & maîtrisée** : compatible avec vos modèles locaux (LM Studio, Ollama, vLLM, ONNX) comme avec les fournisseurs cloud, sans verrouillage propriétaire.
+- **Zero-Trust natif** : identités fédérées OIDC/Zitadel *fail-closed* (`human`/`agent`/`viewer`), secrets isolés OpenBao (`*_FILE`), contrôle humain non contournable ;
+- **IA ouverte & maîtrisée** : compatible avec vos modèles locaux (LM Studio, Ollama, `llama.cpp`, ONNX) comme avec les fournisseurs cloud, sans verrouillage propriétaire.
 
 Découvrir la démarche et les offres souveraines & professionnelles : **[https://cloudtodoor.fr](https://cloudtodoor.fr)**
 

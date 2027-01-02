@@ -10,40 +10,59 @@ rules:
     instruction: "Concevoir et optimiser comme pour un matériel contraint : privilégier emprunts (&str/&[T]) et itérateurs, proscrire .clone() superflus, indexer et borner (LIMIT) toute requête SQLite WAL, limiter les dépendances Cargo et garder onnx-embed hors image Docker par défaut (D014)."
 
   - id: R-TRIMTAB-RUST
-    title: "Norme de code Rust stricte (D015)"
+    title: "Norme de code Rust stricte (D009, D015)"
     level: must
     scope:
       stages: [execution, verification]
       domains: ["*"]
       profiles: [leger, standard, critique]
-    instruction: "Respecter unsafe_code = forbid, warnings = deny, interdire unwrap()/expect()/panic!()/todo!()/unimplemented!()/dbg!() et les indexations paniquantes hors #[cfg(test)]. Vérifier avant commit via trimtab-dev : cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked (D009)."
+    instruction: "Respecter unsafe_code = forbid, warnings = deny, interdire unwrap()/expect()/panic!()/todo!()/unimplemented!()/dbg!() et les indexations paniquantes hors #[cfg(test)]. Vérifier avant commit : node --check sur l'UI JS, cargo fmt --all --check, cargo clippy --workspace --all-targets --locked -- -D warnings et cargo test --workspace --locked."
 
   - id: R-TRIMTAB-SEC
-    title: "Sécurité OIDC, secrets *_FILE et zéro secret suivi (D010)"
+    title: "Sécurité OIDC fail-closed, rôle viewer et secrets *_FILE (D010, D027)"
     level: must
     scope:
       stages: [plan, execution, verification]
       domains: ["*"]
       profiles: ["*"]
-    instruction: "Ne jamais écrire de secret dans Git, les logs ni le vault ; résoudre chaque secret via <VAR>_FILE en priorité puis <VAR>. Un agent ne peut jamais résoudre lui-même une user_wait bloquante ni modifier la configuration/les modèles."
+    instruction: "Ne jamais écrire de secret dans Git, les logs ni le vault ; résoudre chaque secret via <VAR>_FILE en priorité puis <VAR>. Préserver l'authentification OIDC fail-closed (rejet 403 sans rôle reconnu), la séparation stricte human/agent/viewer (403 sur toute mutation pour viewer, filtrage MCP readOnlyHint=true) et l'impossibilité pour un agent de résoudre une user_wait bloquante."
+
+  - id: R-TRIMTAB-OSS
+    title: "Étanchéité CloudToDoor & zéro duplication Trimtab-Library (D026, D028, D029)"
+    level: must
+    always: true
+    scope:
+      stages: [plan, execution, verification]
+      domains: ["*"]
+      profiles: ["*"]
+    instruction: "Ne jamais introduire de code propriétaire Trimtab-Enterprise ou Trimtab-Bridge, ni de référence projet métier en dur (D001), dans les dépôts publics Trimtab-Community et Trimtab-Library. Mutualiser toute logique pure partagée dans CloudToDoor/Trimtab-Library (Apache-2.0 OR MIT, zéro duplication)."
+
+  - id: R-TRIMTAB-RETRIEVAL
+    title: "Context Engineering, Graphe AST précis & banc d'évals (D029)"
+    level: must
+    scope:
+      stages: [plan, execution, verification]
+      domains: ["*"]
+      profiles: [leger, standard, critique]
+    instruction: "Consulter les outils de contexte graphe et mémoire (memory_search filtré, graph_blast_radius, graph_semantic_drift, graph_bridges, knowledge_timeline) avant toute modification transversale. Préserver les seuils du banc d'évaluation retrieval (tests/retrieval_eval_bench.rs : Recall@5 >= 0.90, MRR >= 0.85, forbidden_hit_rate == 0.0)."
 
   - id: R-TRIMTAB-GIT
-    title: "Accès Git éphémère et livraison progressive (D012, D013, D015)"
+    title: "Accès Git éphémère, PR vérifiée et zéro force-push (D012, D013, D015)"
     level: must
     scope:
       stages: [execution, verification]
       domains: ["*"]
       profiles: [leger, standard, critique]
-    instruction: "Tout accès dépôt est 100 % éphémère (EphemeralWorkspace / Drop, zéro bind-mount). Jamais de force-push automatique (en cas de divergence miroir, bloquer et ouvrir une user_wait). Commiter en français par lot atomique vérifié et pousser progressivement vers origin/main."
+    instruction: "Tout accès dépôt est 100 % éphémère (EphemeralWorkspace / Drop, zéro bind-mount). Jamais de force-push automatique (en cas de divergence miroir, bloquer et ouvrir une user_wait). Travailler sur branche dédiée en commits atomiques français, ouvrir une PR verte en CI et obtenir validation humaine avant fusion sur main et tag."
 
   - id: R-TRIMTAB-VAULT
-    title: "Synchronisation systématique du vault Obsidian (D004, D015)"
+    title: "Synchronisation du vault Obsidian & métadonnées d'autorité (D004, D015, D029)"
     level: must
     scope:
       stages: [verification]
       domains: ["*"]
       profiles: ["*"]
-    instruction: "Mettre à jour immédiatement les notes concernées du vault Trimtab Obsidian (04-Decisions/Registre.md, 06-Journal/Journal.md, 02-Produit-PLD/00-PLD.md, 03-Architecture/00-Architecture.md, 05-Operations/00-Operations.md) après chaque livraison ou décision validée."
+    instruction: "Mettre à jour immédiatement les notes concernées du vault Trimtab Obsidian (00-Accueil.md, 04-Decisions/Registre.md, 06-Journal/Journal.md, 02-Produit-PLD/00-PLD.md, 03-Architecture/00-Architecture.md, 05-Operations/00-Operations.md) en maintenant le frontmatter YAML (type, status, updated, superseded_by) exploité par le moteur d'autorité D029."
 
   - id: R-TRIMTAB-DOCS-REPO
     title: "Synchronisation obligatoire de la documentation du dépôt (README, CHANGELOG, SECURITY, deploy)"
@@ -53,13 +72,13 @@ rules:
       stages: [execution, verification]
       domains: ["*"]
       profiles: ["*"]
-    instruction: "Avant tout commit de livraison, PR ou tag de release, synchroniser README.md (badges version et nombre d'outils MCP, tableau des capacités, recettes, CLI), CHANGELOG.md, SECURITY.md et deploy/**/README.md, et vérifier le test automatique tests/docs_consistency.rs."
+    instruction: "Avant tout commit de livraison, PR ou tag de release, synchroniser README.md (badges version et nombre d'outils MCP, tableau des capacités, recettes, CLI), CHANGELOG.md, SECURITY.md, src/ui/index.html (?v=), src/api/openapi.rs et deploy/**/README.md, et vérifier le test automatique tests/docs_consistency.rs."
 
   - id: R-TRIMTAB-DESTR
-    title: "Validation explicite avant action irréversible"
+    title: "Validation explicite avant action irréversible ou publication"
     level: must
     scope:
-      stages: [plan, execution]
+      stages: [plan, execution, verification]
       domains: ["*"]
-      profiles: [standard, critique]
-    instruction: "Ouvrir une user_wait bloquante (kind: validation) avant toute suppression ou action irréversible."
+      profiles: [leger, standard, critique]
+    instruction: "Ouvrir une user_wait bloquante (kind: validation) avant toute suppression, fusion vers main, publication de tag/release ou action irréversible."

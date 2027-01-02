@@ -4,7 +4,7 @@ Ce projet est gouverné par le moteur déterministe **Trimtab**. Ne duplique pas
 
 ## Canal d'accès (par ordre de priorité)
 
-1. **Outils MCP du serveur `trimtab`** déjà connectés à ta session (canal prioritaire : `list_tasks`, `list_inbox`, `list_open_waits`, `create_task`, `claim_task`, `get_task_context`, `record_evidence`, `transition_task`, `open_wait`, `cancel_task`, `capture_inbox`, `vault_list`, `vault_read`, `memory_search`, `graph_search`, `graph_semantic_search`, `graph_impact`).
+1. **Outils MCP du serveur `trimtab`** déjà connectés à ta session (canal prioritaire : `list_tasks`, `list_inbox`, `list_open_waits`, `create_task`, `claim_task`, `get_task_context`, `record_evidence`, `transition_task`, `open_wait`, `cancel_task`, `capture_inbox`, `vault_list`, `vault_read`, `memory_search` avec filtres Niveau 6, `graph_search`, `graph_semantic_search`, `graph_impact`, `graph_blast_radius`, `graph_semantic_drift`, `graph_bridges`, `knowledge_timeline`).
 2. Repli API HTTP : `http://127.0.0.1:7420/v1/projects/trimtab/...` (ou l'instance distante configurée ; contrat : `/openapi.json`).
 3. Repli CLI Windows (Docker) : `.\trimtab.cmd task context --project trimtab <TASK_ID> --json`.
 
@@ -27,4 +27,6 @@ Ce projet est gouverné par le moteur déterministe **Trimtab**. Ne duplique pas
 - **Ne confonds jamais** le code source local que tu modifies (`v`) avec l'instance Trimtab qui te gouverne en MCP (potentiellement en `v-1`).
 - L'instance MCP connectée fait foi pour les tâches, preuves, attentes et inbox, selon les outils exposés par sa version en ligne.
 - Une modification de `packs/trimtab/` dans Git ne s'applique pas à l'instance tant qu'elle n'est pas rechargée ou redéployée ; relis les fichiers locaux pour le code en cours d'édition.
-- **Contrôle obligatoire avant tout commit de livraison ou release (`docs_repo_synchronises` + `tests/docs_consistency.rs`)** : aligner `Cargo.toml`, `Cargo.lock`, `README.md` (badges version + nombre d'outils MCP + capacités), `CHANGELOG.md`, `SECURITY.md`, `deploy/**` et le vault Obsidian.
+- **Contrôle obligatoire avant tout commit de livraison ou release (`docs_repo_synchronises` + `tests/docs_consistency.rs`)** : aligner `Cargo.toml`, `Cargo.lock`, `crates/trimtab-sync/Cargo.toml`, `README.md` (badges version + nombre d'outils MCP + capacités + recettes), `CHANGELOG.md`, `SECURITY.md`, `src/ui/index.html` (`?v=`), `src/api/openapi.rs`, `deploy/**` et le vault Obsidian (avec frontmatter YAML `status`/`updated`/`superseded_by`).
+- **Étanchéité CloudToDoor & zéro duplication (`D026`/`D028`/`D029`)** : aucun code propriétaire `Trimtab-Enterprise`/`Trimtab-Bridge` dans ce dépôt public ; toute logique générique partagée vit dans `CloudToDoor/Trimtab-Library` (`Apache-2.0 OR MIT`).
+- **Qualité retrieval (`D029`)** : préserver les seuils du banc `tests/retrieval_eval_bench.rs` (`Recall@5 >= 0.90`, `MRR >= 0.85`, `forbidden_hit_rate == 0.0`).
