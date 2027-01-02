@@ -2,7 +2,7 @@ version: 1
 id: trimtab-v1
 project_id: trimtab
 name: "Trimtab (Dogfooding)"
-description: "Pack déclaratif officiel du projet Trimtab encodant le protocole à portes et les normes D009–D015."
+description: "Pack déclaratif officiel du projet Trimtab encodant le protocole à portes et les normes D001–D029."
 files:
   protocols: protocols.yaml
   rules: rules.yaml

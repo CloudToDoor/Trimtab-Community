@@ -9,6 +9,7 @@ Merci pour votre intérêt pour **Trimtab** ! Ce guide présente les règles tec
 Aucune installation locale de Rust n'est nécessaire : la compilation, le formatage, le linting et les tests s'exécutent dans le conteneur `trimtab-dev` :
 
 ```bash
+node --check src/ui/app.js && node --check src/ui/experience.js && node --check crates/trimtab-sync/src/ui/app.js
 docker compose --profile dev run --rm trimtab-dev bash -c \
   "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked"
 ```
@@ -26,9 +27,10 @@ docker compose --profile dev run --rm trimtab-dev bash -c \
 3. **Sécurité & confidentialité** :
    - zéro secret, token ou donnée personnelle dans Git, les tests ou les logs ;
    - support systématique `<VAR>_FILE` pour tout nouveau secret ;
-   - les invariants `human` vs `agent` ne doivent jamais être contournables.
-4. **Langue, commits & versions** :
+   - les invariants `human` / `agent` / `viewer` (mode OIDC *fail-closed*, `403` sur mutation pour `viewer`) ne doivent jamais être contournables.
+4. **Langue, commits, cohérence documentaire & évals** :
    - commits atomiques en français (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`), vérifiés au vert avant ouverture de Pull Request ;
+   - maintenir au vert `tests/docs_consistency.rs` (synchronisation lockstep version/badges/manifests) et `tests/retrieval_eval_bench.rs` (`Recall@5 >= 0.90`, `MRR >= 0.85`, zéro fuite `superseded`) ;
    - politique de versionnement sémantique, de dépréciation et de publication en lockstep définie dans [`docs/rfc/RFC-0001-semver-et-releases.md`](docs/rfc/RFC-0001-semver-et-releases.md).
 
 ---

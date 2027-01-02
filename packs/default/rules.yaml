@@ -1,22 +1,22 @@
 version: 1
 rules:
   - id: R-SEC-01
-    title: "Aucun secret dans Git ni la documentation"
+    title: "Aucun secret suivi, convention *_FILE et moindre privilège"
     level: must
     scope:
       stages: [plan, execution, verification]
       domains: ["*"]
       profiles: ["*"]
-    instruction: "Référencer les secrets uniquement par nom de variable d'environnement ; ne jamais écrire de jeton, clé ou mot de passe dans un fichier suivi."
+    instruction: "Ne jamais écrire de jeton, clé ou mot de passe dans Git, la documentation ni les logs ; référencer les secrets uniquement par variable d'environnement avec résolution prioritaire <VAR>_FILE et respecter le principe de moindre privilège (rôle lecture seule viewer dès que l'écriture n'est pas requise)."
 
   - id: R-DESTR-01
     title: "Validation explicite avant action irréversible"
     level: must
     scope:
-      stages: [plan, execution]
+      stages: [plan, execution, verification]
       domains: ["*"]
       profiles: [standard, critique]
-    instruction: "Ouvrir une attente utilisateur bloquante (kind: validation) avant toute suppression ou migration destructrice."
+    instruction: "Ouvrir une attente utilisateur bloquante (kind: validation) avant toute suppression, migration destructrice, fusion de production ou publication de release."
 
   - id: R-QUAL-01
     title: "Tests et zéro avertissement avant vérification"
@@ -25,4 +25,22 @@ rules:
       stages: [execution, verification]
       domains: ["*"]
       profiles: [standard, critique]
-    instruction: "Fournir une preuve de tests réussis et de build sans avertissement avant de demander le passage en vérification."
+    instruction: "Fournir une preuve de tests réussis et de build/linter sans avertissement avant de demander le passage en vérification."
+
+  - id: R-CONTEXT-01
+    title: "Contexte graphe/mémoire et fraîcheur documentaire"
+    level: should
+    scope:
+      stages: [plan, execution, verification]
+      domains: ["*"]
+      profiles: ["*"]
+    instruction: "Consulter les outils de contexte structuré (memory_search filtré, graph_blast_radius, graph_semantic_drift, knowledge_timeline) avant toute modification transversale et maintenir les métadonnées YAML (status, updated, superseded_by) sur les décisions documentaires afin d'éviter la pollution par des notes obsolètes."
+
+  - id: R-GIT-01
+    title: "Commits atomiques et protection des branches partagées"
+    level: must
+    scope:
+      stages: [execution, verification]
+      domains: ["*"]
+      profiles: [leger, standard, critique]
+    instruction: "Travailler sur branche dédiée avec des commits atomiques vérifiés et ne jamais exécuter de force-push destructif sur une branche partagée sans validation humaine explicite."
