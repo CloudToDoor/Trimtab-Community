@@ -40,7 +40,7 @@ Trimtab joue exactement ce rôle pour vos agents IA, en combinant **4 briques l�
 | Vous êtes… | Ce que Trimtab vous apporte dès le premier jour |
 |---|---|
 | **Vibe codeur** | Fini les boucles infinies où l'IA détruit votre projet : vous gardez un tableau clair, les idées annexes partent dans l'**Inbox** sans casser le travail en cours, et l'IA doit prouver que ça compile et que ça passe les tests avant de dire « c'est fini ». |
-| **Développeur** | Un graphe AST multi-dépôts (`graph_blast_radius`, `graph_impact`, `graph_bridges`), une recherche hybride code + docs (FTS5/BM25 + Qdrant RRF), des règles projet injectées *Just-In-Time* selon l'étape et le langage, et 52 outils MCP propres. |
+| **Développeur** | Un graphe AST multi-dépôts (`graph_blast_radius`, `graph_impact`, `graph_bridges`), une recherche hybride code + docs (FTS5/BM25 + Qdrant RRF), des règles projet injectées *Just-In-Time* selon l'étape et le langage, et 53 outils MCP propres. |
 | **Étudiant / Projet d'école** | Un cadre pro prêt en 5 minutes (gratuit en usage personnel et académique), un coffre Obsidian pré-structuré, la traçabilité complète des décisions et un graphe visuel 2D/3D idéal pour comprendre une grosse base de code ou préparer une soutenance. |
 | **Curieux / Maker / Home-lab** | Un seul outil sobre (~25 Mo binaire, ~15–50 Mo RAM hors Qdrant), hébergeable sur un vieux laptop ou un Raspberry Pi, avec interface Web moderne (PC & mobile) et sauvegardes 1 clic. |
 
@@ -86,7 +86,7 @@ L'interface Web embarquée (zéro compte externe, zéro CDN, thème sombre et cl
 
 | Terme | Ce que ça veut dire en une phrase |
 |---|---|
-| **MCP** (*Model Context Protocol*) | La « prise standard » qui permet à Claude, Cursor, Antigravity ou Codex de parler directement aux 52 outils de Trimtab. |
+| **MCP** (*Model Context Protocol*) | La « prise standard » qui permet à Claude, Cursor, Antigravity ou Codex de parler directement aux 53 outils de Trimtab. |
 | **Porte (*gate*) & Preuve** | Une condition à remplir (ex. *« les tests passent »*) avant que Trimtab autorise une tâche à avancer. |
 | **Attente humaine (`user_wait`)** | Une pause officielle demandée par l'agent quand seul un humain doit trancher ou approuver. |
 | **Graphe AST** | La carte exacte de votre code (fonctions, classes, imports, qui appelle qui), calculée mécaniquement sans IA. |

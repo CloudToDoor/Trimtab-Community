@@ -49,6 +49,8 @@ const SOURCE_LABEL = {
 const STATUS_BADGE = {
   verified: ["accent", "À publier"],
   published: ["ok", "Publié"],
+  resolved: ["ok", "Résolu"],
+  archived: ["", "Archivé"],
   duplicate: ["", "Doublon"],
   rejected: ["warn", "Refusé"]
 };
@@ -693,14 +695,31 @@ function reportDialogHtml(d) {
   const publication = published
     ? `<div class="notice" role="note"><div class="notice-text"><strong>Publié</strong>${d.published_by ? ` par <span title="${esc(d.published_by)}">${esc(readableActor(d.published_by))}</span>` : ""}${d.published_at ? ` le ${esc(fmtDate(d.published_at))}` : ""}.</div>
          <a class="btn-link" href="${esc(published)}" target="_blank" rel="noopener noreferrer">Voir sur GitHub</a></div>` : "";
+  const resolution = (d.status === "resolved" || d.status === "archived")
+    ? `<div class="notice" role="note"><div class="notice-text"><strong>${d.status === "archived" ? "Archivé" : "Résolu"}</strong>${d.resolved_by ? ` par <span title="${esc(d.resolved_by)}">${esc(readableActor(d.resolved_by))}</span>` : ""}${d.resolved_at ? ` le ${esc(fmtDate(d.resolved_at))}` : ""}${d.resolution_note ? ` — ${esc(d.resolution_note)}` : ""}.</div></div>` : "";
+  const isAdmin = Boolean(xp.overview?.viewer?.is_admin);
+  const adminResolve = isAdmin
+    ? `<section class="report-section">
+         <h3>Clôture administrateur</h3>
+         <p class="xp-note">Marquez ce rapport comme résolu ou archivez-le lorsqu'il est corrigé ou obsolète afin de nettoyer la liste « À publier ».</p>
+         <div class="report-confirm" id="reportResolveBox">
+           <label for="reportResolveNote">Note de clôture (optionnel)</label>
+           <input id="reportResolveNote" type="text" maxlength="512" autocomplete="off" placeholder="Ex. Corrigé en v1.20.0, issue #7 fermée" value="${esc(d.resolution_note || "")}">
+           <div class="report-actions">
+             ${d.status !== "resolved" ? `<button type="button" class="sm primary" data-resolve-report="resolved">Marquer comme résolu</button>` : ""}
+             ${d.status !== "archived" ? `<button type="button" class="sm ghost" data-resolve-report="archived">Archiver</button>` : ""}
+           </div>
+         </div>
+       </section>` : "";
   const body = d.body_markdown
     ? `<section class="report-section">
          <h3>Corps du rapport</h3>
          <pre class="report-pre" id="reportBodyPre" tabindex="0" aria-label="Corps du rapport">${esc(d.body_markdown)}</pre>
        </section>` : "";
   return `
-    <div class="lic-meta">${badges}</div>${origin}${duplicate}${publication}
+    <div class="lic-meta">${badges}</div>${origin}${duplicate}${publication}${resolution}
     ${publishHtml(d)}
+    ${adminResolve}
     ${auditHtml(d.audit)}
     ${body}`;
 }
@@ -717,6 +736,27 @@ function renderReportDialog(d) {
   body.querySelector("[data-copy-body]")?.addEventListener("click", () => copyText(d.body_markdown, "Corps du rapport"));
   body.querySelector("[data-copy-cmd]")?.addEventListener("click", () => copyText(d.publish.gh_command, "Commande"));
   body.querySelector("[data-download-input]")?.addEventListener("click", () => downloadText(d.publish.input_file, d.publish.input_json));
+  body.querySelectorAll("[data-resolve-report]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const targetStatus = btn.dataset.resolveReport;
+      btn.disabled = true;
+      try {
+        await app().api(`/v1/system/reports/${encodeURIComponent(d.id)}/resolve`, {
+          method: "POST",
+          body: JSON.stringify({
+            status: targetStatus,
+            note: ($("reportResolveNote")?.value || "").trim() || null
+          })
+        });
+        app().toast(targetStatus === "archived" ? "Rapport archivé" : "Rapport marqué comme résolu", "ok");
+        await openReport(d.id);
+        await refreshReports();
+      } catch (e) {
+        btn.disabled = false;
+        app().toast(e.message, "err");
+      }
+    });
+  });
   $("reportConfirmForm")?.addEventListener("submit", async ev => {
     ev.preventDefault();
     const submit = ev.currentTarget.querySelector("button[type=submit]");

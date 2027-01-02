@@ -787,9 +787,10 @@ async fn execute_tool(
             require_module(state, flags::MODULE_EXEC)?;
             Box::pin(execute_exec_tool(state, actor, name, args)).await
         }
-        "report_trimtab_issue" | "confirm_trimtab_report" | "list_trimtab_reports" => {
-            Box::pin(execute_report_tool(state, actor, name, args)).await
-        }
+        "report_trimtab_issue"
+        | "confirm_trimtab_report"
+        | "list_trimtab_reports"
+        | "resolve_trimtab_report" => Box::pin(execute_report_tool(state, actor, name, args)).await,
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
 }
@@ -2219,6 +2220,28 @@ async fn execute_report_tool(
                 .map_err(|e| e.to_string())?;
             Ok(json!(report))
         }
+        "resolve_trimtab_report" => {
+            let report_id = req_str(args, "report_id")?;
+            let target = match opt_str(args, "status")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                None => crate::reporting::ReportStatus::Resolved,
+                Some(raw) => {
+                    crate::reporting::ReportStatus::from_resolution_slug(raw).ok_or_else(|| {
+                        format!(
+                            "statut de clôture inconnu : '{raw}' (attendu : resolved ou archived)"
+                        )
+                    })?
+                }
+            };
+            let note = opt_str(args, "note");
+            let report = state
+                .reporting
+                .resolve_or_archive(actor, report_id, target, note)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
         "list_trimtab_reports" => {
             if let Some(report_id) = opt_str(args, "report_id") {
                 let detail = state
@@ -2311,6 +2334,25 @@ fn report_tools_catalog() -> Value {
                 "properties": {
                     "limit": { "type": "integer" },
                     "report_id": { "type": "string", "description": "Ex. trimtab-R-0001." }
+                }
+            }
+        },
+        {
+            "name": "resolve_trimtab_report",
+            "description": "Clôt (status=resolved) ou archive (status=archived) un rapport automatique R-XXXX résolu ou obsolète. Strictement réservé aux administrateurs de l'instance.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["report_id"],
+                "properties": {
+                    "report_id": { "type": "string", "description": "Ex. trimtab-R-0003." },
+                    "status": { "type": "string", "enum": ["resolved", "archived"], "description": "Statut cible (défaut : resolved)." },
+                    "note": { "type": "string", "description": "Note de clôture optionnelle (ex. version corrective, lien PR/issue ; bornée et purgée de tout secret)." }
                 }
             }
         }

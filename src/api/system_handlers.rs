@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
 use crate::licensing::LicensingError;
-use crate::reporting::{ReportDraft, ReportError};
+use crate::reporting::{ReportDraft, ReportError, ReportStatus};
 
 pub(crate) fn licensing_error(err: LicensingError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -172,6 +172,43 @@ pub async fn confirm_report_published(
     let report = state
         .reporting
         .confirm_published(&actor, &report_id, &body.url)
+        .map_err(report_error)?;
+    Ok(Json(json!(report)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveReportBody {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /v1/system/reports/{report_id}/resolve` : clôt (`resolved`) ou archive (`archived`) un
+/// rapport automatique résolu ou obsolète (réservé aux administrateurs).
+pub async fn resolve_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(report_id): Path<String>,
+    Json(body): Json<ResolveReportBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    let target = match body
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => ReportStatus::Resolved,
+        Some(raw) => ReportStatus::from_resolution_slug(raw).ok_or_else(|| {
+            report_error(ReportError::Invalid(format!(
+                "statut de clôture inconnu : '{raw}' (attendu : resolved ou archived)"
+            )))
+        })?,
+    };
+    let report = state
+        .reporting
+        .resolve_or_archive(&actor, &report_id, target, body.note.as_deref())
         .map_err(report_error)?;
     Ok(Json(json!(report)))
 }

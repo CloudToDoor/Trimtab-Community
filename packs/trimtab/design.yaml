@@ -1,0 +1,18 @@
+# Configuration déclarative du studio de design OpenPencil pour Trimtab (Dogfooding — D016).
+# Mode strictement lecture seule (`read_only: true`) : bloque toute écriture disque, `design_apply`,
+# `design_import_figma` et appels `design_call_raw` mutatifs.
+# En conteneur (sans ~/.openpencil/.op-mcp-port), `mcp_url: "auto"` bascule en headless stdio
+# (0 Mo RAM au repos) sur les fichiers `.op` montés sous `/design/trimtab`.
+version: 1
+enabled: true
+provider: openpencil
+workspace_roots:
+  - "/design/trimtab"
+mcp_url: "auto"
+desktop_binary: "openpencil-desktop"
+cli_binary: "op"
+timeout_ms: 30000
+read_only: true
+raw_denylist:
+  - "openpencil/shutdown"
+  - "spawn_agents"
