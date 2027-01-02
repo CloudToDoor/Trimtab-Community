@@ -16,19 +16,28 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
   <a href="https://github.com/CloudToDoor/Trimtab-Community/discussions"><img src="https://img.shields.io/github/discussions/CloudToDoor/Trimtab-Community?style=flat-square&label=Discussions&color=8B5CF6&labelColor=0B0B0D" alt="GitHub Discussions"></a>
-  <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/par-CloudToDoor.fr-FFFFFF?style=flat-square&labelColor=0B0B0D" alt="Par CloudToDoor"></a>
 </p>
 
 <p align="center">
+  <a href="docs/decouvrir-trimtab.md">Comprendre en 3 min</a> ·
+  <a href="docs/installation-locale-et-maison.md">Installer (PC / RPi / vieux PC)</a> ·
+  <a href="docs/exploitation-faq-depannage.md">FAQ, Dépannage &amp; MAJ</a> ·
   <a href="#galerie">Galerie</a> ·
-  <a href="#demarrage-rapide">Démarrage rapide</a> ·
-  <a href="#apercu-de-linterface">Aperçu de l'interface</a> ·
   <a href="#architecture--fonctionnement">Architecture</a> ·
-  <a href="#guide-5-minutes">Guide 5 minutes</a> ·
   <a href="#recettes-pretes-a-copier">Recettes</a> ·
   <a href="#ecosysteme-cloudtodoor">CloudToDoor</a> ·
   <a href="#licence-securite--contributions">Licence</a>
 </p>
+
+## Par où commencer ?
+
+> Que vous soyez **développeur**, **vibe codeur**, **étudiant** ou simplement curieux, ces trois guides vont droit au but :
+
+| Vous voulez… | Guide |
+|---|---|
+| **Comprendre simplement** ce que fait Trimtab, ce qu'il change avec vos agents IA et comment il marche | 👉 [**Comprendre Trimtab en 3 minutes**](docs/decouvrir-trimtab.md) |
+| **L'installer** sur votre PC, sur un **vieux PC / mini-PC maison** ou sur un **Raspberry Pi (`ARM64`)** | 👉 [**Installer en local ou sur un petit serveur maison**](docs/installation-locale-et-maison.md) |
+| **Trouver une réponse**, résoudre un blocage, **mettre à jour**, **sauvegarder / restaurer** ou **tout supprimer** | 👉 [**FAQ, Dépannage, Mise à jour, Sauvegarde & Suppression**](docs/exploitation-faq-depannage.md) |
 
 <a id="galerie"></a>
 <p align="center">
@@ -79,7 +88,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 
 > **Pourquoi « Trimtab » ?** Sur un navire ou un avion, le *trim tab* (compensateur) est une minuscule surface placée à l'arrière du gouvernail : un effort minime suffit à orienter toute la masse sans dérive. **Trimtab** joue ce rôle auprès de vos agents IA (Claude, Antigravity, Cursor, Codex, etc.) : un noyau procédural 100 % déterministe, léger et non contournable qui cadre le flux, prémâche le contexte juste-à-temps et garde l'humain aux commandes.
 >
-> **Conçu par [Thibaut CHOPPY](https://github.com/ThibautChoppy) dans le cadre de [CloudToDoor](https://cloudtodoor.fr)** — *Source-Available (double licence)* : **gratuit** pour tout usage privé, personnel, académique ou non commercial ([`PolyForm Noncommercial 1.0.0`](LICENSE)), **licence commerciale** requise pour tout usage professionnel ou en entreprise ([`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md)).
+> **Écosystème CloudToDoor** — *Source-Available (double licence)* : **gratuit** pour tout usage privé, personnel, académique ou non commercial ([`PolyForm Noncommercial 1.0.0`](LICENSE)), **licence commerciale** requise pour tout usage professionnel ou en entreprise ([`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md)).
 
 ---
 
@@ -571,7 +580,7 @@ La CI GitHub Actions rejoue ces contrôles, audite les dépendances (`cargo audi
 <a id="ecosysteme-cloudtodoor"></a>
 ## Écosystème CloudToDoor
 
-Trimtab est développé et maintenu par **Thibaut CHOPPY**, fondateur de **[CloudToDoor](https://cloudtodoor.fr)** — une plateforme d'IA souveraine & Cloud Zero-Trust conçue en Rust à Paris :
+Trimtab fait partie de l'écosystème **CloudToDoor** — une suite d'outils d'IA souveraine & Cloud Zero-Trust conçue en Rust :
 
 | Dépôt | Visibilité & licence | Rôle |
 |---|---|---|
@@ -580,11 +589,9 @@ Trimtab est développé et maintenu par **Thibaut CHOPPY**, fondateur de **[Clou
 | **Trimtab Enterprise** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Trio modulaire **Map · Watch · Compass** + **Company Brain** (corrélation Watch ↔ Code, dossiers de preuves scellés Post-Quantique hybride `Ed25519 + ML-DSA-65 + SHA-512`, baux d'écriture Vault couplés à l'autorité) |
 | **Trimtab Bridge** *(suite commerciale)* | `PRIVATE` · Licence CloudToDoor | Plan de contrôle de flotte Zero Trust & politiques signées PQC hybrides multi-instances |
 
-- **Sobriété & ingénierie Rust (EROM)** : empreinte mémoire minimale, zéro dépendance superflue, du poste local au cluster Kubernetes européen ;
+- **Sobriété & ingénierie Rust (EROM)** : empreinte mémoire minimale, zéro dépendance superflue, du poste local au cluster Kubernetes ;
 - **Zero-Trust natif** : identités fédérées OIDC/Zitadel *fail-closed* (`human`/`agent`/`viewer`), secrets isolés OpenBao (`*_FILE`), contrôle humain non contournable ;
 - **IA ouverte & maîtrisée** : compatible avec vos modèles locaux (LM Studio, Ollama, `llama.cpp`, ONNX) comme avec les fournisseurs cloud, sans verrouillage propriétaire.
-
-Découvrir la démarche et les offres souveraines & professionnelles : **[https://cloudtodoor.fr](https://cloudtodoor.fr)**
 
 ---
 
@@ -593,7 +600,7 @@ Découvrir la démarche et les offres souveraines & professionnelles : **[https:
 
 - **Licence (Source-Available — Double licence)** :
   - **Gratuit** pour tout usage privé, personnel, éducatif, académique ou non commercial sous [**PolyForm Noncommercial License 1.0.0**](LICENSE) (voir [`NOTICE`](NOTICE)).
-  - **Payant** pour toute utilisation commerciale, professionnelle, freelance facturée, interne en entreprise ou SaaS : voir [**COMMERCIAL-LICENSE.md**](COMMERCIAL-LICENSE.md) ou contactez-nous via **[cloudtodoor.fr](https://cloudtodoor.fr)**.
+  - **Payant** pour toute utilisation commerciale, professionnelle, freelance facturée, interne en entreprise ou SaaS : voir [**COMMERCIAL-LICENSE.md**](COMMERCIAL-LICENSE.md).
 - **Sécurité** : consultez [`SECURITY.md`](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
 - **Contributions** : consultez [`CONTRIBUTING.md`](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
 - **Communauté & Discussions** : questions (Q&A), idées, partage de packs et retours d'expérience sur les [GitHub Discussions](https://github.com/CloudToDoor/Trimtab-Community/discussions).
