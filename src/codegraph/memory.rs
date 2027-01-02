@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use trimtab_retrieval::{
     build_fts5_match_query, chunk_markdown, excerpt_whole_words, reciprocal_rank_fusion,
-    tokenize_identifiers, ChunkConfig, MarkdownChunk, RankedItem, RrfConfig, ScoreBreakdown,
+    tokenize_identifiers, ChunkConfig, CitationSourceKind, EvidenceCitation, KnowledgeTimeline,
+    MarkdownChunk, RankedItem, RrfConfig, ScoreBreakdown, TimelineStep,
 };
 
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
@@ -1882,6 +1883,326 @@ impl MemoryEngine {
             vault_hits,
             symbols: code_symbols,
             related_tests,
+        })
+    }
+
+    /// Reconstitue l'historique chronologique complet et vérifiable d'un sujet (`knowledge_timeline`,
+    /// D029 Lot 3 / réponse au test Niveau 7) :
+    /// - notes et décisions du vault (incluant `superseded` pour tracer les avenants/remplacements)
+    ///   avec citations exactes (`start_line..=end_line`, `commit_sha`, `section_path`, `score_breakdown`) ;
+    /// - tâches Trimtab, preuves de portes vérifiées (`task_evidences`) et symboles liés (`task_symbol_links`) ;
+    /// - symboles de code correspondants ;
+    /// - synthèse de l'autorité en vigueur (`current_authority_summary`) et empreinte SHA-256 `bundle_sha256`
+    ///   signable en PQC hybride par `Trimtab-Enterprise`.
+    pub async fn build_knowledge_timeline(
+        &self,
+        project_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<KnowledgeTimeline, MemoryError> {
+        let _pack = self.require_pack(project_id)?;
+        let q = query.trim();
+        if q.is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "le paramètre 'query' est obligatoire".to_string(),
+            ));
+        }
+        let cap = limit.clamp(1, 40);
+
+        // 1. Récupération hybride complète (avec `include_superseded: true` pour l'historique intégral)
+        let full_filter = MemorySearchFilter {
+            include_superseded: true,
+            ..MemorySearchFilter::default()
+        };
+        let hybrid = self
+            .hybrid_search_filtered(project_id, q, &full_filter, cap.min(20))
+            .await?;
+
+        let mut steps: Vec<TimelineStep> = Vec::new();
+        let mut best_authority: Option<(f32, String)> = None;
+
+        // 2. Étapes issues du Vault Obsidian (décisions, études, procédures)
+        for hit in &hybrid.vault_hits {
+            let is_deprecated = hit.superseded_by.is_some()
+                || matches!(hit.doc_status.as_deref(), Some("superseded" | "archived"));
+            let authoritative = !is_deprecated;
+            let auth_w = hit.authority_weight.unwrap_or(1.0);
+            if authoritative
+                && best_authority
+                    .as_ref()
+                    .is_none_or(|(best_w, _)| auth_w > *best_w)
+            {
+                let loc = match (hit.start_line, hit.end_line) {
+                    (Some(s), Some(e)) => format!("{}#L{}-L{}", hit.path, s, e),
+                    _ => hit.path.clone(),
+                };
+                best_authority = Some((
+                    auth_w,
+                    format!(
+                        "{} ({}) — {}",
+                        hit.section_path.as_deref().unwrap_or(&hit.heading),
+                        loc,
+                        excerpt_whole_words(&hit.excerpt, 140)
+                    ),
+                ));
+            }
+
+            let citation = EvidenceCitation {
+                source_kind: CitationSourceKind::VaultNote,
+                container_id: hit.vault_id.clone(),
+                path: hit.path.clone(),
+                section_or_symbol: hit
+                    .section_path
+                    .clone()
+                    .or_else(|| Some(hit.heading.clone())),
+                start_line: hit.start_line,
+                end_line: hit.end_line,
+                commit_sha: hit.commit_sha.clone(),
+                doc_status: hit.doc_status.clone(),
+                updated_at: hit.updated_at.clone(),
+                excerpt: hit.excerpt.clone(),
+                score: hit.score_breakdown.clone(),
+            };
+            steps.push(TimelineStep {
+                timestamp: hit
+                    .updated_at
+                    .clone()
+                    .unwrap_or_else(|| "0000-00-00".to_string()),
+                category: hit
+                    .doc_type
+                    .clone()
+                    .unwrap_or_else(|| "vault_note".to_string()),
+                title: hit
+                    .section_path
+                    .clone()
+                    .unwrap_or_else(|| hit.heading.clone()),
+                summary: excerpt_whole_words(&hit.excerpt, 240),
+                authoritative,
+                superseded_by: hit.superseded_by.clone(),
+                citations: vec![citation],
+            });
+        }
+
+        // 3. Étapes issues des tâches Trimtab, leurs preuves (`task_evidences`) et `task_symbol_links`
+        let terms = trimtab_retrieval::tokenize_query_terms(q, 5);
+        let task_steps = self
+            .collect_timeline_task_steps(project_id, q, &terms, cap.min(12))
+            .unwrap_or_default();
+        steps.extend(task_steps);
+
+        // 4. Étapes issues des symboles de code correspondants
+        for sym in hybrid.symbols.iter().take(cap.min(8)) {
+            let citation = EvidenceCitation {
+                source_kind: CitationSourceKind::CodeSymbol,
+                container_id: sym.repo_id.clone(),
+                path: sym.file_path.clone(),
+                section_or_symbol: Some(sym.qualified_name.clone()),
+                start_line: usize::try_from(sym.start_line.max(1)).ok(),
+                end_line: usize::try_from(sym.end_line.max(1)).ok(),
+                commit_sha: None,
+                doc_status: Some("active".to_string()),
+                updated_at: None,
+                excerpt: if sym.signature.is_empty() {
+                    sym.qualified_name.clone()
+                } else {
+                    sym.signature.clone()
+                },
+                score: None,
+            };
+            steps.push(TimelineStep {
+                timestamp: "9999-12-31T00:00:00Z".to_string(),
+                category: "code_symbol".to_string(),
+                title: format!("{} ({})", sym.qualified_name, sym.repo_id),
+                summary: sym
+                    .doc_comment
+                    .clone()
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or_else(|| sym.signature.clone()),
+                authoritative: true,
+                superseded_by: None,
+                citations: vec![citation],
+            });
+        }
+
+        // Tri chronologique déterministe (`timestamp` asc, puis `category`, puis `title`)
+        steps.sort_by(|a, b| {
+            a.timestamp
+                .cmp(&b.timestamp)
+                .then_with(|| a.category.cmp(&b.category))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        steps.truncate(cap);
+
+        let bundle_sha256 = KnowledgeTimeline::compute_bundle_sha256(project_id, q, &steps);
+        Ok(KnowledgeTimeline {
+            project_id: project_id.to_string(),
+            query: q.to_string(),
+            current_authority_summary: best_authority.map(|(_, s)| s),
+            steps,
+            bundle_sha256,
+        })
+    }
+
+    fn collect_timeline_task_steps(
+        &self,
+        project_id: &str,
+        raw_query: &str,
+        terms: &[String],
+        limit: usize,
+    ) -> Result<Vec<TimelineStep>, MemoryError> {
+        let cap = i64::try_from(limit.clamp(1, 20)).unwrap_or(10);
+        let like_main = format!("%{}%", raw_query.trim());
+        let t1 = terms.first().map(|t| format!("%{t}%"));
+        let t2 = terms.get(1).map(|t| format!("%{t}%"));
+
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id, title, description, state, base_commit, created_at, updated_at, closed_at
+                     FROM tasks
+                     WHERE project_id = ?1
+                       AND (
+                           title LIKE ?2 OR description LIKE ?2 OR id LIKE ?2
+                           OR (?3 IS NOT NULL AND (title LIKE ?3 OR description LIKE ?3))
+                           OR (?4 IS NOT NULL AND (title LIKE ?4 OR description LIKE ?4))
+                       )
+                     ORDER BY updated_at ASC, id ASC
+                     LIMIT ?5",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, like_main, t1, t2, cap], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                })
+                .map_err(StorageError::from)?;
+
+            let mut tasks = Vec::new();
+            for r in rows {
+                tasks.push(r.map_err(StorageError::from)?);
+            }
+            drop(stmt);
+
+            let mut out = Vec::with_capacity(tasks.len());
+            for (tid, title, desc, state, base_commit, created_at, updated_at, closed_at) in tasks {
+                let mut citations = Vec::new();
+                citations.push(EvidenceCitation {
+                    source_kind: CitationSourceKind::TaskAudit,
+                    container_id: project_id.to_string(),
+                    path: tid.clone(),
+                    section_or_symbol: Some(state.clone()),
+                    start_line: None,
+                    end_line: None,
+                    commit_sha: base_commit.clone(),
+                    doc_status: Some(state.clone()),
+                    updated_at: Some(updated_at),
+                    excerpt: excerpt_whole_words(
+                        if desc.trim().is_empty() { &title } else { &desc },
+                        240,
+                    ),
+                    score: None,
+                });
+
+                // Preuves vérifiées associées (`task_evidences`)
+                let mut ev_stmt = conn
+                    .prepare_cached(
+                        "SELECT gate_id, kind, status, summary, verified_at
+                         FROM task_evidences
+                         WHERE project_id = ?1 AND task_id = ?2 AND status = 'passed'
+                         ORDER BY verified_at ASC
+                         LIMIT 8",
+                    )
+                    .map_err(StorageError::from)?;
+                let ev_rows = ev_stmt
+                    .query_map(params![project_id, tid], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    })
+                    .map_err(StorageError::from)?;
+                for ev in ev_rows {
+                    let (gate_id, kind, status, summary, verified_at) =
+                        ev.map_err(StorageError::from)?;
+                    citations.push(EvidenceCitation {
+                        source_kind: CitationSourceKind::TaskEvidence,
+                        container_id: project_id.to_string(),
+                        path: format!("{tid}#{gate_id}"),
+                        section_or_symbol: Some(kind),
+                        start_line: None,
+                        end_line: None,
+                        commit_sha: base_commit.clone(),
+                        doc_status: Some(status),
+                        updated_at: Some(verified_at),
+                        excerpt: excerpt_whole_words(&summary, 220),
+                        score: None,
+                    });
+                }
+
+                // Liaisons symboles/commits (`task_symbol_links`)
+                let mut lnk_stmt = conn
+                    .prepare_cached(
+                        "SELECT repo_id, symbol_qname, commit_sha, link_kind, created_at
+                         FROM task_symbol_links
+                         WHERE project_id = ?1 AND task_id = ?2
+                         ORDER BY id ASC
+                         LIMIT 10",
+                    )
+                    .map_err(StorageError::from)?;
+                let lnk_rows = lnk_stmt
+                    .query_map(params![project_id, tid], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    })
+                    .map_err(StorageError::from)?;
+                for lnk in lnk_rows {
+                    let (repo_id, sym_qname, csha, lkind, lts) =
+                        lnk.map_err(StorageError::from)?;
+                    citations.push(EvidenceCitation {
+                        source_kind: CitationSourceKind::CodeSymbol,
+                        container_id: repo_id,
+                        path: sym_qname.clone(),
+                        section_or_symbol: Some(lkind),
+                        start_line: None,
+                        end_line: None,
+                        commit_sha: (!csha.is_empty()).then_some(csha),
+                        doc_status: Some("linked".to_string()),
+                        updated_at: Some(lts),
+                        excerpt: format!("Symbole lié à {tid} : {sym_qname}"),
+                        score: None,
+                    });
+                }
+
+                out.push(TimelineStep {
+                    timestamp: closed_at.unwrap_or(created_at),
+                    category: "task".to_string(),
+                    title: format!("[{tid}] {title} ({state})"),
+                    summary: excerpt_whole_words(
+                        if desc.trim().is_empty() { &title } else { &desc },
+                        240,
+                    ),
+                    authoritative: state != "annulee",
+                    superseded_by: None,
+                    citations,
+                });
+            }
+            Ok(out)
         })
     }
 

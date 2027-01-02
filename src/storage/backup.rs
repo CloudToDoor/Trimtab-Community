@@ -700,6 +700,8 @@ impl Database {
         let tx_res = (|| -> Result<(), StorageError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if replace {
+                tx.execute("DELETE FROM task_symbol_links", [])?;
+                tx.execute("DELETE FROM code_cross_edges", [])?;
                 tx.execute("DELETE FROM vault_chunks", [])?;
                 tx.execute("DELETE FROM vault_notes_cache", [])?;
                 tx.execute("DELETE FROM vault_sync_state", [])?;

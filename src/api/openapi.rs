@@ -133,6 +133,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/symbol-links",
+        &[(
+            "post",
+            "Relie explicitement une tâche à un symbole AST du graphe de code (traçabilité temporelle)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/projects/{project_id}/waits",
         &[
             ("get", "Liste les attentes utilisateur ouvertes"),
@@ -293,6 +301,22 @@ pub fn openapi_document() -> Value {
         &[(
             "get",
             "Radar Code <-> Documentation : jumeaux sémantiques, îlots non documentés, docs orphelines et références obsolètes",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/bridges",
+        &[(
+            "get",
+            "Liste les ponts inter-dépôts persistés (code_cross_edges) avec filtres optionnels (?repo_id=&limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/knowledge/timeline",
+        &[(
+            "get",
+            "Frise chronologique unifiée (décisions Vault actives/superseded, tâches, preuves et symboles liés) avec citations canoniques et empreinte SHA-256 (?q=&limit=)",
         )],
     );
     add_ops(

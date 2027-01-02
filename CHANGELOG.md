@@ -2,6 +2,26 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.20.0] — 2027-01-02
+
+### Ajouté — Précision AST 5 paliers, ponts inter-dépôts persistés, 4 outils MCP & banc d'évals (D029 Lot 3)
+- **Migration `0010_v1_20_graph_precision_and_timeline.sql` (`src/storage/mod.rs`, `src/storage/backup.rs`)** :
+  - Colonne `code_edges.confidence` (`exact | same_file | imported | unique_name | ambiguous`) avec index dédié ;
+  - Table `code_cross_edges` persistant les ponts inter-dépôts détectés (`crate_dep`, `npm_dep`, `http_route`, `shared_symbol`) ;
+  - Table `task_symbol_links` reliant explicitement les tâches Trimtab aux symboles AST (`code_symbols`) pour la traçabilité temporelle.
+- **Résolution d'arêtes AST à 5 paliers (`src/codegraph/store.rs`, `src/codegraph/bridges.rs`)** :
+  - Priorisation stricte `exact` → `same_file` → `imported` → `unique_name` → `ambiguous` (`dst_symbol_id = NULL`) ;
+  - Exclusion des arêtes `ambiguous` des correspondances aveugles par nom simple dans `callers` et `blast_radius`, supprimant les faux positifs sur les noms génériques (`new`, `init`, `run`, `parse`) ;
+  - Traversée transparente des ponts persistés `code_cross_edges` dans `callers`, `graph_impact` et `graph_blast_radius`.
+- **Frise de connaissance temporelle (`src/codegraph/memory.rs`)** :
+  - `build_knowledge_timeline` reconstruit chronologiquement l'historique décisionnel d'un sujet (`KnowledgeTimeline` de `trimtab-retrieval` : notes Vault actives et `superseded`, tâches, preuves, symboles liés) avec citations canoniques (`EvidenceCitation`), `current_authority_summary` et empreinte déterministe `bundle_sha256`.
+- **4 nouveaux outils MCP lecture seule (`src/mcp/mod.rs` → 52 outils MCP) & routes HTTP (`src/api/`)** :
+  - Outils MCP `readOnlyHint: true` compatibles OIDC `viewer` : `graph_blast_radius`, `graph_semantic_drift`, `graph_bridges` et `knowledge_timeline` ;
+  - Routes HTTP OpenAPI 3.1 : `GET /v1/projects/{id}/graph/bridges`, `GET /v1/projects/{id}/knowledge/timeline` et `POST /v1/projects/{id}/tasks/{task_id}/symbol-links` (refusé `403` pour `viewer`).
+- **Tests & banc d'évaluation retrieval (`tests/lot27_v1_20_graph_precision_mcp_timeline.rs`, `tests/retrieval_eval_bench.rs`)** :
+  - Validation complète des 5 paliers de confiance AST, des ponts persistés multi-dépôts, des 4 outils MCP (`agent` et `viewer`) et de la timeline canonique ;
+  - Banc d'évaluation déterministe CI mesurant `Recall@5`, `MRR` et taux de fuite `superseded` (0,0 %), complété par un test hybride optionnel contre LM Studio local.
+
 ## [1.19.0] — 2027-01-02
 
 ### Ajouté — Hybrid Search FTS5/BM25 + RRF, ingestion Vault sans perte & filtres Niveau 6 (D029 Lot 2)

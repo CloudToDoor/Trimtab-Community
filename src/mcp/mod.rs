@@ -494,6 +494,70 @@ async fn execute_tool(
                 .map_err(|e| e.to_string())?;
             Ok(json!(report))
         }
+        "graph_blast_radius" => {
+            let project_id = req_str(args, "project_id")?.to_string();
+            let symbol_id = args.get("symbol_id").and_then(Value::as_i64);
+            let target = opt_str(args, "target").map(str::to_string);
+            let depth = args
+                .get("depth")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(2);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(100);
+            let cg = state.codegraph.clone();
+            let report = tokio::task::spawn_blocking(move || {
+                cg.blast_radius(&project_id, symbol_id, target.as_deref(), depth, limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "graph_semantic_drift" => {
+            let project_id = req_str(args, "project_id")?;
+            let report = state
+                .memory
+                .semantic_drift(project_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "graph_bridges" => {
+            let project_id = req_str(args, "project_id")?.to_string();
+            let repo_id = opt_str(args, "repo_id").map(str::to_string);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(120);
+            let cg = state.codegraph.clone();
+            let report = tokio::task::spawn_blocking(move || {
+                cg.list_cross_repo_bridges(&project_id, repo_id.as_deref(), limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "knowledge_timeline" => {
+            let project_id = req_str(args, "project_id")?;
+            let query = req_str(args, "query")?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(20);
+            let timeline = state
+                .memory
+                .build_knowledge_timeline(project_id, query, limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(timeline))
+        }
         "memory_search" => {
             let project_id = req_str(args, "project_id")?;
             let query = req_str(args, "query")?;
@@ -1869,6 +1933,82 @@ fn knowledge_tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "target": { "type": "string" },
                     "depth": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "graph_blast_radius",
+            "description": "Onde d'impact bidirectionnelle (appelants amont, dépendances aval, tests touchés et résumé par dépôt, incluant les ponts inter-dépôts).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "symbol_id": { "type": "integer", "description": "Identifiant SQLite exact du symbole racine." },
+                    "target": { "type": "string", "description": "Nom ou nom qualifié du symbole racine (si symbol_id est omis)." },
+                    "depth": { "type": "integer", "description": "Profondeur de propagation (1 à 4, défaut 2)." },
+                    "limit": { "type": "integer", "description": "Plafond de nœuds par direction (défaut 100)." }
+                }
+            }
+        },
+        {
+            "name": "graph_semantic_drift",
+            "description": "Radar de dérive Code <-> Documentation Obsidian : jumeaux sémantiques, îlots de code non documentés, notes orphelines et références backticks périmées.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_bridges",
+            "description": "Liste les ponts inter-dépôts persistés et contrats partagés entre dépôts du projet.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "repo_id": { "type": "string", "description": "Filtrer les ponts impliquant ce dépôt." },
+                    "limit": { "type": "integer", "description": "Plafond d'arêtes cross-repo retournées (défaut 120)." }
+                }
+            }
+        },
+        {
+            "name": "knowledge_timeline",
+            "description": "Reconstitue la chronologie complète et vérifiable d'un sujet (décisions actives et supplantées du vault, tâches, preuves, symboles liés) avec citations de lignes exactes et empreinte SHA-256.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "query"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "query": { "type": "string", "description": "Sujet, identifiant de décision, pièce ou composant à reconstituer." },
+                    "limit": { "type": "integer", "description": "Nombre maximal d'étapes chronologiques (défaut 20)." }
                 }
             }
         },

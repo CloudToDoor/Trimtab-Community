@@ -6,8 +6,8 @@ Les correctifs de sécurité sont publiés sur la branche principale (`main`) et
 
 | Version | Support sécurité |
 |---|---|
-| `1.19.x` | Oui |
-| `< 1.19.0` | Non |
+| `1.20.x` | Oui |
+| `< 1.20.0` | Non |
 
 ## Signaler une vulnérabilité
 

@@ -529,7 +529,15 @@ impl CodeGraphEngine {
                      JOIN code_files f ON f.id = s.file_id
                      WHERE e.project_id = ?1
                        AND e.kind IN ('calls', 'tests', 'implements', 'extends', 'uses_type')
-                       AND (e.dst_symbol_id = ?2 OR (e.dst_symbol_id IS NULL AND (e.dst_target = ?3 OR e.dst_target = ?4)))
+                       AND (e.dst_symbol_id = ?2 OR (e.dst_symbol_id IS NULL AND e.confidence != 'ambiguous' AND (e.dst_target = ?3 OR e.dst_target = ?4)))
+                     UNION ALL
+                     SELECT cx.kind, s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                            s.name, s.qualified_name, s.signature, s.visibility,
+                            s.start_line, s.end_line, s.doc_comment
+                     FROM code_cross_edges cx
+                     JOIN code_symbols s ON s.id = cx.src_symbol_id
+                     JOIN code_files f ON f.id = s.file_id
+                     WHERE cx.project_id = ?1 AND cx.dst_symbol_id = ?2
                      LIMIT 60",
                 )
                 .map_err(StorageError::from)?;
@@ -607,6 +615,14 @@ impl CodeGraphEngine {
                      JOIN code_files df ON df.id = d.file_id
                      WHERE e.project_id = ?1 AND e.src_symbol_id = ?2
                        AND e.kind IN ('calls', 'implements', 'extends', 'uses_type')
+                     UNION ALL
+                     SELECT cx.kind, d.id, d.project_id, d.repo_id, df.path, df.language, d.kind,
+                            d.name, d.qualified_name, d.signature, d.visibility,
+                            d.start_line, d.end_line, d.doc_comment
+                     FROM code_cross_edges cx
+                     JOIN code_symbols d ON d.id = cx.dst_symbol_id
+                     JOIN code_files df ON df.id = d.file_id
+                     WHERE cx.project_id = ?1 AND cx.src_symbol_id = ?2
                      LIMIT 60",
                 )
                 .map_err(StorageError::from)?;

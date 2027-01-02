@@ -264,7 +264,30 @@ pub struct GraphRelation {
     pub edge_kind: EdgeKind,
     pub line: i64,
     pub target_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
     pub symbol: Option<CodeSymbol>,
+}
+
+/// Synthèse des ponts inter-dépôts persistés (`code_cross_edges`, D029 Lot 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossRepoBridgesReport {
+    pub project_id: String,
+    pub total_cross_edges: usize,
+    pub bridges: Vec<RepoBridgeSummary>,
+    pub cross_edges: Vec<CrossRepoEdge>,
+}
+
+/// Liaison persistée entre une tâche Trimtab et un symbole du graphe AST (`task_symbol_links`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSymbolLink {
+    pub task_id: String,
+    pub symbol_id: Option<i64>,
+    pub repo_id: String,
+    pub symbol_qname: String,
+    pub commit_sha: String,
+    pub link_kind: String,
+    pub created_at: String,
 }
 
 /// Rapport d'indexation incrémentale d'un dépôt.
