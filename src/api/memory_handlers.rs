@@ -272,6 +272,32 @@ pub async fn memory_search(
     Ok(Json(json!(res)))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct KnowledgeTimelineQuery {
+    pub q: String,
+    #[serde(default = "default_timeline_limit")]
+    pub limit: usize,
+}
+
+const fn default_timeline_limit() -> usize {
+    20
+}
+
+pub async fn knowledge_timeline(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<KnowledgeTimelineQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let timeline = state
+        .memory
+        .build_knowledge_timeline(&project_id, &q.q, q.limit)
+        .await
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(timeline)))
+}
+
 pub async fn get_vector_map(
     State(state): State<AppState>,
     headers: HeaderMap,

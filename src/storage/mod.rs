@@ -20,6 +20,8 @@ const MIGRATION_0006: &str = include_str!("../../migrations/0006_reindex_jobs.sq
 const MIGRATION_0007: &str = include_str!("../../migrations/0007_v1_10_lifecycle.sql");
 const MIGRATION_0008: &str = include_str!("../../migrations/0008_v1_12_vault_git_cache.sql");
 const MIGRATION_0009: &str = include_str!("../../migrations/0009_v1_19_hybrid_fts5.sql");
+const MIGRATION_0010: &str =
+    include_str!("../../migrations/0010_v1_20_graph_precision_and_timeline.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -243,6 +245,8 @@ impl Database {
             "vault_sync_state",
             "vault_notes_cache",
             "vault_chunks",
+            "code_cross_edges",
+            "task_symbol_links",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -690,6 +694,11 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0007_v1_10_lifecycle", MIGRATION_0007, true),
         ("0008_v1_12_vault_git_cache", MIGRATION_0008, false),
         ("0009_v1_19_hybrid_fts5", MIGRATION_0009, false),
+        (
+            "0010_v1_20_graph_precision_and_timeline",
+            MIGRATION_0010,
+            false,
+        ),
     ];
     for &(version, sql, needs_fk_off) in migrations {
         let exists: i64 = conn.query_row(
@@ -874,6 +883,7 @@ mod tests {
                 "0007_v1_10_lifecycle".to_string(),
                 "0008_v1_12_vault_git_cache".to_string(),
                 "0009_v1_19_hybrid_fts5".to_string(),
+                "0010_v1_20_graph_precision_and_timeline".to_string(),
             ]
         );
     }

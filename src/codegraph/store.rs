@@ -10,12 +10,14 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use trimtab_retrieval::{build_fts5_match_query, tokenize_identifiers};
 
+use crate::codegraph::bridges::{analyze_cross_repo_bridges, CompactSymbol};
 use crate::codegraph::parser::parse_source;
 use crate::codegraph::reindex_jobs::{path_is_ignored, ReindexPhase, RepoTracker};
 use crate::codegraph::viz_cache::VizMemoryCache;
 use crate::codegraph::{
-    BatchReindexReport, CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind,
-    GraphRelation, ImpactReport, ReindexReport, RepoReindexError, SymbolKind,
+    BatchReindexReport, CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol,
+    CrossRepoBridgesReport, EdgeKind, GraphRelation, ImpactReport, ReindexReport, RepoReindexError,
+    SymbolKind, TaskSymbolLink,
 };
 use crate::domain::ActorContext;
 use crate::forge::{apply_git_http_auth, sanitize_git_stderr, EphemeralWorkspace, GitProviderKind};
@@ -606,6 +608,7 @@ impl CodeGraphEngine {
 
         if report.files_indexed > 0 || report.files_removed > 0 {
             self.resolve_internal_edge_targets_batched(project_id, repo_id, tracker)?;
+            self.refresh_cross_repo_edges(project_id)?;
         }
 
         self.db.with_conn(|conn| {
@@ -905,7 +908,245 @@ impl CodeGraphEngine {
         })
     }
 
-    /// Retourne les appelants (y compris tests) d'un symbole donné.
+    /// Recalcule et persiste les ponts inter-dépôts dans `code_cross_edges` (D029 Lot 3)
+    /// afin que `graph_impact`, `graph_blast_radius` et `graph_bridges` traversent les dépôts.
+    pub fn refresh_cross_repo_edges(&self, project_id: &str) -> Result<usize, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        self.db.with_conn(|conn| {
+            let repo_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(DISTINCT repo_id) FROM code_symbols WHERE project_id = ?1",
+                    params![project_id],
+                    |r| r.get(0),
+                )
+                .map_err(StorageError::from)?;
+            if repo_count < 2 {
+                conn.execute(
+                    "DELETE FROM code_cross_edges WHERE project_id = ?1",
+                    params![project_id],
+                )
+                .map_err(StorageError::from)?;
+                return Ok(0);
+            }
+
+            let mut symbols = Vec::new();
+            {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT s.id, s.repo_id, s.kind, s.name, s.qualified_name, f.path,
+                                (s.doc_comment IS NOT NULL AND TRIM(s.doc_comment) != '')
+                         FROM code_symbols s
+                         JOIN code_files f ON f.id = s.file_id
+                         WHERE s.project_id = ?1
+                         ORDER BY s.id ASC",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt
+                    .query_map(params![project_id], |r| {
+                        Ok(CompactSymbol {
+                            id: r.get(0)?,
+                            repo_id: r.get(1)?,
+                            kind: r.get(2)?,
+                            name: r.get(3)?,
+                            qualified_name: r.get(4)?,
+                            file_path: r.get(5)?,
+                            has_doc: r.get::<_, i64>(6)? != 0,
+                        })
+                    })
+                    .map_err(StorageError::from)?;
+                for row in rows {
+                    symbols.push(row.map_err(StorageError::from)?);
+                }
+            }
+
+            let analysis = analyze_cross_repo_bridges(conn, project_id, &symbols, 20_000)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+            tx.execute(
+                "DELETE FROM code_cross_edges WHERE project_id = ?1",
+                params![project_id],
+            )
+            .map_err(StorageError::from)?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO code_cross_edges
+                            (project_id, src_symbol_id, dst_symbol_id, src_repo, dst_repo, kind, target_name, confidence)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'cross_repo')",
+                    )
+                    .map_err(StorageError::from)?;
+                for edge in &analysis.cross_edges {
+                    stmt.execute(params![
+                        project_id,
+                        edge.source,
+                        edge.target,
+                        edge.src_repo,
+                        edge.dst_repo,
+                        edge.kind,
+                        edge.target_name,
+                    ])
+                    .map_err(StorageError::from)?;
+                }
+            }
+            tx.commit().map_err(StorageError::from)?;
+            Ok(analysis.cross_edges.len())
+        })
+    }
+
+    /// Retourne les ponts inter-dépôts et contrats partagés d'un projet (`graph_bridges`).
+    pub fn list_cross_repo_bridges(
+        &self,
+        project_id: &str,
+        repo_id: Option<&str>,
+        limit: usize,
+    ) -> Result<CrossRepoBridgesReport, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let cap = limit.clamp(1, 500);
+        let analytics = self.compute_or_load_graph_analytics(project_id)?;
+        let repo_filter = repo_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let bridges: Vec<_> = analytics
+            .bridges
+            .iter()
+            .filter(|b| repo_filter.is_none_or(|rf| b.src_repo == rf || b.dst_repo == rf))
+            .cloned()
+            .collect();
+        let cross_edges: Vec<_> = analytics
+            .cross_edges
+            .iter()
+            .filter(|e| repo_filter.is_none_or(|rf| e.src_repo == rf || e.dst_repo == rf))
+            .take(cap)
+            .cloned()
+            .collect();
+        let total_cross_edges = analytics
+            .cross_edges
+            .iter()
+            .filter(|e| repo_filter.is_none_or(|rf| e.src_repo == rf || e.dst_repo == rf))
+            .count();
+
+        Ok(CrossRepoBridgesReport {
+            project_id: project_id.to_string(),
+            total_cross_edges,
+            bridges,
+            cross_edges,
+        })
+    }
+
+    /// Enregistre une liaison explicite `Tâche <-> Symbole/Commit` dans `task_symbol_links` (D029 Lot 3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_task_symbol(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        symbol_qname: &str,
+        repo_id: Option<&str>,
+        commit_sha: Option<&str>,
+        link_kind: &str,
+    ) -> Result<TaskSymbolLink, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let qn = symbol_qname.trim();
+        if qn.is_empty() {
+            return Err(CodeGraphError::InvalidInput(
+                "symbol_qname est obligatoire".to_string(),
+            ));
+        }
+        let kind = match link_kind.trim() {
+            "mentioned" | "touched" | "evidence" | "decision" => link_kind.trim(),
+            _ => "touched",
+        };
+        let resolved_sym = self
+            .get_symbol(project_id, qn, repo_id, 1)?
+            .into_iter()
+            .next();
+        let sym_id = resolved_sym.as_ref().map(|s| s.id);
+        let eff_repo = repo_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| resolved_sym.as_ref().map(|s| s.repo_id.clone()))
+            .unwrap_or_default();
+        let eff_qname = resolved_sym
+            .as_ref()
+            .map_or_else(|| qn.to_string(), |s| s.qualified_name.clone());
+        let sha = commit_sha.unwrap_or("").trim().to_string();
+
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO task_symbol_links
+                    (project_id, task_id, symbol_id, repo_id, symbol_qname, commit_sha, link_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(project_id, task_id, symbol_qname, link_kind) DO UPDATE SET
+                    symbol_id = COALESCE(excluded.symbol_id, task_symbol_links.symbol_id),
+                    repo_id = CASE WHEN excluded.repo_id != '' THEN excluded.repo_id ELSE task_symbol_links.repo_id END,
+                    commit_sha = CASE WHEN excluded.commit_sha != '' THEN excluded.commit_sha ELSE task_symbol_links.commit_sha END",
+                params![project_id, task_id, sym_id, eff_repo, eff_qname, sha, kind],
+            )
+            .map_err(StorageError::from)?;
+            let created_at: String = conn
+                .query_row(
+                    "SELECT created_at FROM task_symbol_links
+                     WHERE project_id = ?1 AND task_id = ?2 AND symbol_qname = ?3 AND link_kind = ?4",
+                    params![project_id, task_id, eff_qname, kind],
+                    |r| r.get(0),
+                )
+                .map_err(StorageError::from)?;
+            Ok(TaskSymbolLink {
+                task_id: task_id.to_string(),
+                symbol_id: sym_id,
+                repo_id: eff_repo,
+                symbol_qname: eff_qname,
+                commit_sha: sha,
+                link_kind: kind.to_string(),
+                created_at,
+            })
+        })
+    }
+
+    /// Liste les liaisons `task_symbol_links` pour une tâche (ou pour tout le projet si `task_id` est `None`).
+    pub fn list_task_symbol_links(
+        &self,
+        project_id: &str,
+        task_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<TaskSymbolLink>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let cap = clamp_limit(limit);
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT task_id, symbol_id, repo_id, symbol_qname, commit_sha, link_kind, created_at
+                     FROM task_symbol_links
+                     WHERE project_id = ?1
+                       AND (?2 IS NULL OR task_id = ?2)
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?3",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, task_id, cap], |r| {
+                    Ok(TaskSymbolLink {
+                        task_id: r.get(0)?,
+                        symbol_id: r.get(1)?,
+                        repo_id: r.get(2)?,
+                        symbol_qname: r.get(3)?,
+                        commit_sha: r.get(4)?,
+                        link_kind: r.get(5)?,
+                        created_at: r.get(6)?,
+                    })
+                })
+                .map_err(StorageError::from)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Retourne les appelants (y compris tests et ponts cross-repo persistés) d'un symbole donné.
+    /// Les arêtes marquées `ambiguous` (noms génériques non désambiguïsés) sont exclues des
+    /// correspondances aveugles sur `dst_target` pour éviter les faux positifs (D029 Lot 3).
     pub fn callers(
         &self,
         project_id: &str,
@@ -917,35 +1158,79 @@ impl CodeGraphEngine {
         let q = symbol_query.trim();
 
         self.db.with_conn(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT e.kind, e.line, e.dst_target,
-                            s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
-                            s.name, s.qualified_name, s.signature, s.visibility,
-                            s.start_line, s.end_line, s.doc_comment
-                     FROM code_edges e
-                     JOIN code_symbols s ON s.id = e.src_symbol_id
-                     JOIN code_files f ON f.id = s.file_id
-                     LEFT JOIN code_symbols d ON d.id = e.dst_symbol_id
-                     WHERE e.project_id = ?1
-                       AND e.kind IN ('calls', 'tests', 'implements', 'extends')
-                       AND (e.dst_target = ?2 OR d.name = ?2 OR d.qualified_name = ?2)
-                     ORDER BY f.path ASC, e.line ASC
-                     LIMIT ?3",
-                )
-                .map_err(StorageError::from)?;
-            let rows = stmt
-                .query_map(params![project_id, q, max_rows], map_relation_row)
-                .map_err(StorageError::from)?;
             let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(StorageError::from)?);
+            let mut seen_src: BTreeSet<(i64, String, i64)> = BTreeSet::new();
+            {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT e.kind, e.line, e.dst_target, e.confidence,
+                                s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                                s.name, s.qualified_name, s.signature, s.visibility,
+                                s.start_line, s.end_line, s.doc_comment
+                         FROM code_edges e
+                         JOIN code_symbols s ON s.id = e.src_symbol_id
+                         JOIN code_files f ON f.id = s.file_id
+                         LEFT JOIN code_symbols d ON d.id = e.dst_symbol_id
+                         WHERE e.project_id = ?1
+                           AND e.kind IN ('calls', 'tests', 'implements', 'extends')
+                           AND (
+                               (e.dst_symbol_id IS NOT NULL AND (d.name = ?2 OR d.qualified_name = ?2))
+                               OR (e.dst_symbol_id IS NULL AND e.confidence != 'ambiguous' AND e.dst_target = ?2)
+                           )
+                         ORDER BY f.path ASC, e.line ASC
+                         LIMIT ?3",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt
+                    .query_map(params![project_id, q, max_rows], map_relation_row)
+                    .map_err(StorageError::from)?;
+                for row in rows {
+                    let rel = row.map_err(StorageError::from)?;
+                    if let Some(ref sym) = rel.symbol {
+                        seen_src.insert((sym.id, rel.edge_kind.as_str().to_string(), rel.line));
+                    }
+                    out.push(rel);
+                }
             }
+
+            // Complément inter-dépôts depuis `code_cross_edges` (D029 Lot 3)
+            if (out.len() as i64) < max_rows {
+                let remaining = max_rows - (out.len() as i64);
+                let mut stmt_x = conn
+                    .prepare_cached(
+                        "SELECT cx.kind, 0 AS line, cx.target_name, cx.confidence,
+                                s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                                s.name, s.qualified_name, s.signature, s.visibility,
+                                s.start_line, s.end_line, s.doc_comment
+                         FROM code_cross_edges cx
+                         JOIN code_symbols s ON s.id = cx.src_symbol_id
+                         JOIN code_files f ON f.id = s.file_id
+                         JOIN code_symbols d ON d.id = cx.dst_symbol_id
+                         WHERE cx.project_id = ?1
+                           AND (d.name = ?2 OR d.qualified_name = ?2 OR cx.target_name = ?2)
+                         ORDER BY f.path ASC
+                         LIMIT ?3",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt_x
+                    .query_map(params![project_id, q, remaining], map_relation_row)
+                    .map_err(StorageError::from)?;
+                for row in rows {
+                    let rel = row.map_err(StorageError::from)?;
+                    let dup = rel.symbol.as_ref().is_some_and(|sym| {
+                        !seen_src.insert((sym.id, rel.edge_kind.as_str().to_string(), rel.line))
+                    });
+                    if !dup {
+                        out.push(rel);
+                    }
+                }
+            }
+
             Ok(out)
         })
     }
 
-    /// Retourne les cibles appelées par un symbole donné.
+    /// Retourne les cibles appelées par un symbole donné (intra-dépôt + ponts cross-repo).
     pub fn callees(
         &self,
         project_id: &str,
@@ -959,7 +1244,7 @@ impl CodeGraphEngine {
         self.db.with_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT e.kind, e.line, e.dst_target,
+                    "SELECT e.kind, e.line, e.dst_target, e.confidence,
                             d.id, d.project_id, d.repo_id, df.path, df.language, d.kind,
                             d.name, d.qualified_name, d.signature, d.visibility,
                             d.start_line, d.end_line, d.doc_comment
@@ -1466,6 +1751,13 @@ fn replace_file_graph(
     Ok((parsed.symbols.len(), edges_inserted))
 }
 
+/// Résolution hiérarchique des arêtes par niveau de confiance (D029 Lot 3) :
+/// 1. `exact` : correspondance exacte sur `qualified_name` ;
+/// 2. `same_file` : même `name` dans le même fichier source (`file_id` identique) ;
+/// 3. `imported` : même `name` dans un module explicitement importé par le fichier source ;
+/// 4. `unique_name` : même `name` uniquement s'il est **unique** dans le dépôt (`COUNT = 1`) ;
+/// 5. `ambiguous` : si plusieurs symboles partagent le même `name` sans désambiguïsation,
+///    `dst_symbol_id` reste `NULL` afin d'éliminer les faux positifs (`new`, `default`, `run`…).
 fn resolve_internal_edge_targets(
     tx: &Transaction<'_>,
     project_id: &str,
@@ -1473,26 +1765,142 @@ fn resolve_internal_edge_targets(
     min_id: i64,
     max_id: i64,
 ) -> Result<(), StorageError> {
+    // 1. Match exact sur `qualified_name`
     tx.execute(
         "UPDATE code_edges
-         SET dst_symbol_id = COALESCE(
-             (SELECT s.id
-              FROM code_symbols s
-              WHERE s.project_id = code_edges.project_id
-                AND s.repo_id = code_edges.repo_id
-                AND s.qualified_name = code_edges.dst_target
-              LIMIT 1),
-             (SELECT s.id
-              FROM code_symbols s
-              WHERE s.project_id = code_edges.project_id
-                AND s.repo_id = code_edges.repo_id
-                AND s.name = code_edges.dst_target
-              LIMIT 1)
-         )
-         WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4",
+         SET dst_symbol_id = (
+                 SELECT s.id FROM code_symbols s
+                 WHERE s.project_id = code_edges.project_id
+                   AND s.repo_id = code_edges.repo_id
+                   AND s.qualified_name = code_edges.dst_target
+                 LIMIT 1
+             ),
+             confidence = 'exact'
+         WHERE project_id = ?1 AND repo_id = ?2
+           AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4
+           AND EXISTS (
+               SELECT 1 FROM code_symbols s
+               WHERE s.project_id = code_edges.project_id
+                 AND s.repo_id = code_edges.repo_id
+                 AND s.qualified_name = code_edges.dst_target
+           )",
         params![project_id, repo_id, min_id, max_id],
     )?;
+
+    // 2. Match sur `name` dans le même fichier que le symbole source (unique dans le fichier)
+    tx.execute(
+        "UPDATE code_edges
+         SET dst_symbol_id = (
+                 SELECT s.id
+                 FROM code_symbols s
+                 JOIN code_symbols src ON src.id = code_edges.src_symbol_id
+                 WHERE s.project_id = code_edges.project_id
+                   AND s.repo_id = code_edges.repo_id
+                   AND s.file_id = src.file_id
+                   AND s.name = code_edges.dst_target
+                   AND s.id != code_edges.src_symbol_id
+                 LIMIT 1
+             ),
+             confidence = 'same_file'
+         WHERE project_id = ?1 AND repo_id = ?2
+           AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4
+           AND (
+               SELECT COUNT(1)
+               FROM code_symbols s
+               JOIN code_symbols src ON src.id = code_edges.src_symbol_id
+               WHERE s.project_id = code_edges.project_id
+                 AND s.repo_id = code_edges.repo_id
+                 AND s.file_id = src.file_id
+                 AND s.name = code_edges.dst_target
+                 AND s.id != code_edges.src_symbol_id
+           ) = 1",
+        params![project_id, repo_id, min_id, max_id],
+    )?;
+
+    // 3. Match sur `name` dans un module explicitement importé par le fichier source
+    tx.execute(
+        "UPDATE code_edges
+         SET dst_symbol_id = (
+                 SELECT s.id
+                 FROM code_symbols s
+                 JOIN code_symbols src ON src.id = code_edges.src_symbol_id
+                 JOIN code_symbols imp_src ON imp_src.file_id = src.file_id
+                 JOIN code_edges imp ON imp.src_symbol_id = imp_src.id
+                      AND imp.project_id = code_edges.project_id
+                      AND imp.kind = 'imports'
+                 WHERE s.project_id = code_edges.project_id
+                   AND s.repo_id = code_edges.repo_id
+                   AND s.name = code_edges.dst_target
+                   AND (
+                       imp.dst_target LIKE '%' || s.name || '%'
+                       OR imp.dst_target LIKE '%' || REPLACE(s.qualified_name, '::', '/') || '%'
+                   )
+                 LIMIT 1
+             ),
+             confidence = 'imported'
+         WHERE project_id = ?1 AND repo_id = ?2
+           AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4
+           AND (
+               SELECT COUNT(DISTINCT s.id)
+               FROM code_symbols s
+               JOIN code_symbols src ON src.id = code_edges.src_symbol_id
+               JOIN code_symbols imp_src ON imp_src.file_id = src.file_id
+               JOIN code_edges imp ON imp.src_symbol_id = imp_src.id
+                    AND imp.project_id = code_edges.project_id
+                    AND imp.kind = 'imports'
+               WHERE s.project_id = code_edges.project_id
+                 AND s.repo_id = code_edges.repo_id
+                 AND s.name = code_edges.dst_target
+                 AND (
+                     imp.dst_target LIKE '%' || s.name || '%'
+                     OR imp.dst_target LIKE '%' || REPLACE(s.qualified_name, '::', '/') || '%'
+                 )
+           ) = 1",
+        params![project_id, repo_id, min_id, max_id],
+    )?;
+
+    // 4. Match sur `name` uniquement si ce nom est UNIQUE dans tout le dépôt (`COUNT = 1`)
+    tx.execute(
+        "UPDATE code_edges
+         SET dst_symbol_id = (
+                 SELECT s.id FROM code_symbols s
+                 WHERE s.project_id = code_edges.project_id
+                   AND s.repo_id = code_edges.repo_id
+                   AND s.name = code_edges.dst_target
+                 LIMIT 1
+             ),
+             confidence = 'unique_name'
+         WHERE project_id = ?1 AND repo_id = ?2
+           AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4
+           AND (
+               SELECT COUNT(1) FROM code_symbols s
+               WHERE s.project_id = code_edges.project_id
+                 AND s.repo_id = code_edges.repo_id
+                 AND s.name = code_edges.dst_target
+           ) = 1",
+        params![project_id, repo_id, min_id, max_id],
+    )?;
+
+    // 5. Marque explicitement `ambiguous` les cibles homonymes (`COUNT > 1`, ex. `new`, `default`, `run`)
+    tx.execute(
+        "UPDATE code_edges
+         SET confidence = 'ambiguous'
+         WHERE project_id = ?1 AND repo_id = ?2
+           AND dst_symbol_id IS NULL
+           AND id BETWEEN ?3 AND ?4
+           AND (
+               SELECT COUNT(1) FROM code_symbols s
+               WHERE s.project_id = code_edges.project_id
+                 AND s.repo_id = code_edges.repo_id
+                 AND s.name = code_edges.dst_target
+           ) > 1",
+        params![project_id, repo_id, min_id, max_id],
+    )?;
+
     Ok(())
 }
 
@@ -1791,11 +2199,14 @@ fn map_symbol_at_offset(row: &Row<'_>, offset: usize) -> rusqlite::Result<CodeSy
 fn map_relation_row(row: &Row<'_>) -> rusqlite::Result<GraphRelation> {
     let kind_raw: String = row.get(0)?;
     let edge_kind = EdgeKind::from_str_slug(&kind_raw).unwrap_or(EdgeKind::Calls);
-    let symbol = map_symbol_at_offset(row, 3)?;
+    let conf_raw: String = row.get(3)?;
+    let confidence = (!conf_raw.trim().is_empty()).then_some(conf_raw);
+    let symbol = map_symbol_at_offset(row, 4)?;
     Ok(GraphRelation {
         edge_kind,
         line: row.get(1)?,
         target_name: row.get(2)?,
+        confidence,
         symbol: Some(symbol),
     })
 }
@@ -1803,15 +2214,18 @@ fn map_relation_row(row: &Row<'_>) -> rusqlite::Result<GraphRelation> {
 fn map_optional_relation_row(row: &Row<'_>) -> rusqlite::Result<GraphRelation> {
     let kind_raw: String = row.get(0)?;
     let edge_kind = EdgeKind::from_str_slug(&kind_raw).unwrap_or(EdgeKind::Calls);
-    let sym_id: Option<i64> = row.get(3)?;
+    let conf_raw: String = row.get(3)?;
+    let confidence = (!conf_raw.trim().is_empty()).then_some(conf_raw);
+    let sym_id: Option<i64> = row.get(4)?;
     let symbol = match sym_id {
-        Some(_) => Some(map_symbol_at_offset(row, 3)?),
+        Some(_) => Some(map_symbol_at_offset(row, 4)?),
         None => None,
     };
     Ok(GraphRelation {
         edge_kind,
         line: row.get(1)?,
         target_name: row.get(2)?,
+        confidence,
         symbol,
     })
 }

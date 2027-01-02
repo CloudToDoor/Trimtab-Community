@@ -425,8 +425,20 @@ pub fn router(state: AppState) -> Router {
             get(graph_handlers::get_blast_radius),
         )
         .route(
+            "/v1/projects/{project_id}/graph/bridges",
+            get(graph_handlers::get_bridges),
+        )
+        .route(
             "/v1/projects/{project_id}/graph/semantic-drift",
             get(graph_handlers::get_semantic_drift),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/symbol-links",
+            post(graph_handlers::link_task_symbol),
+        )
+        .route(
+            "/v1/projects/{project_id}/knowledge/timeline",
+            get(memory_handlers::knowledge_timeline),
         )
         .route(
             "/v1/projects/{project_id}/graph/communities/enrich",

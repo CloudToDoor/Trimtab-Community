@@ -316,6 +316,81 @@ pub async fn get_network(
     Ok(Json(json!(network)))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct GraphBridgesQuery {
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default = "default_bridges_limit")]
+    pub limit: usize,
+}
+
+const fn default_bridges_limit() -> usize {
+    120
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinkTaskSymbolBody {
+    pub symbol_qname: String,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default = "default_link_kind")]
+    pub link_kind: String,
+}
+
+fn default_link_kind() -> String {
+    "touched".to_string()
+}
+
+pub async fn get_bridges(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<GraphBridgesQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let cg = state.codegraph.clone();
+    let pid = project_id.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        cg.list_cross_repo_bridges(&pid, q.repo_id.as_deref(), q.limit)
+    })
+    .await
+    .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
+    .map_err(map_codegraph_error)?;
+    Ok(Json(json!(report)))
+}
+
+pub async fn link_task_symbol(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<LinkTaskSymbolBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    if actor.role.is_read_only() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "rôle viewer lecture seule"
+            })),
+        ));
+    }
+    let link = state
+        .codegraph
+        .link_task_symbol(
+            &project_id,
+            &task_id,
+            &body.symbol_qname,
+            body.repo_id.as_deref(),
+            body.commit_sha.as_deref(),
+            &body.link_kind,
+        )
+        .map_err(map_codegraph_error)?;
+    Ok(Json(json!(link)))
+}
+
 pub async fn get_blast_radius(
     State(state): State<AppState>,
     headers: HeaderMap,
