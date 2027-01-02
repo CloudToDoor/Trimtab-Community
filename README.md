@@ -20,15 +20,25 @@
 </p>
 
 <p align="center">
+  <a href="docs/decouvrir-trimtab.md">Comprendre en 3 min</a> ·
+  <a href="docs/installation-locale-et-maison.md">Installer (PC / RPi / vieux PC)</a> ·
+  <a href="docs/exploitation-faq-depannage.md">FAQ, Dépannage &amp; MAJ</a> ·
   <a href="#galerie">Galerie</a> ·
-  <a href="#demarrage-rapide">Démarrage rapide</a> ·
-  <a href="#apercu-de-linterface">Aperçu de l'interface</a> ·
   <a href="#architecture--fonctionnement">Architecture</a> ·
-  <a href="#guide-5-minutes">Guide 5 minutes</a> ·
   <a href="#recettes-pretes-a-copier">Recettes</a> ·
   <a href="#ecosysteme-cloudtodoor">CloudToDoor</a> ·
   <a href="#licence-securite--contributions">Licence</a>
 </p>
+
+## Par où commencer ?
+
+> Que vous soyez **développeur**, **vibe codeur**, **étudiant** ou simplement curieux, ces trois guides vont droit au but :
+
+| Vous voulez… | Guide |
+|---|---|
+| **Comprendre simplement** ce que fait Trimtab, ce qu'il change avec vos agents IA et comment il marche | 👉 [**Comprendre Trimtab en 3 minutes**](docs/decouvrir-trimtab.md) |
+| **L'installer** sur votre PC, sur un **vieux PC / mini-PC maison** ou sur un **Raspberry Pi (`ARM64`)** | 👉 [**Installer en local ou sur un petit serveur maison**](docs/installation-locale-et-maison.md) |
+| **Trouver une réponse**, résoudre un blocage, **mettre à jour**, **sauvegarder / restaurer** ou **tout supprimer** | 👉 [**FAQ, Dépannage, Mise à jour, Sauvegarde & Suppression**](docs/exploitation-faq-depannage.md) |
 
 <a id="galerie"></a>
 <p align="center">
