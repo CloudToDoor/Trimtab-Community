@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "trimtab"
-version = "1.18.1"
+version = "1.19.0"
 edition = "2021"
 description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -52,6 +52,7 @@ tree-sitter-javascript = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-rust = "0.23"
 tree-sitter-typescript = "0.23"
+trimtab-retrieval = { git = "https://github.com/CloudToDoor/Trimtab-Library", tag = "v0.3.0" }
 
 [dev-dependencies]
 http-body-util = "0.1"

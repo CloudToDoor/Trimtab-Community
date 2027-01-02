@@ -19,6 +19,7 @@ const MIGRATION_0005: &str = include_str!("../../migrations/0005_licensing_repor
 const MIGRATION_0006: &str = include_str!("../../migrations/0006_reindex_jobs.sql");
 const MIGRATION_0007: &str = include_str!("../../migrations/0007_v1_10_lifecycle.sql");
 const MIGRATION_0008: &str = include_str!("../../migrations/0008_v1_12_vault_git_cache.sql");
+const MIGRATION_0009: &str = include_str!("../../migrations/0009_v1_19_hybrid_fts5.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -241,6 +242,7 @@ impl Database {
             "reindex_settings",
             "vault_sync_state",
             "vault_notes_cache",
+            "vault_chunks",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -687,6 +689,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0006_reindex_jobs", MIGRATION_0006, false),
         ("0007_v1_10_lifecycle", MIGRATION_0007, true),
         ("0008_v1_12_vault_git_cache", MIGRATION_0008, false),
+        ("0009_v1_19_hybrid_fts5", MIGRATION_0009, false),
     ];
     for &(version, sql, needs_fk_off) in migrations {
         let exists: i64 = conn.query_row(
@@ -870,6 +873,7 @@ mod tests {
                 "0006_reindex_jobs".to_string(),
                 "0007_v1_10_lifecycle".to_string(),
                 "0008_v1_12_vault_git_cache".to_string(),
+                "0009_v1_19_hybrid_fts5".to_string(),
             ]
         );
     }

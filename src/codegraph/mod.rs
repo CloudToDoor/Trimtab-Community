@@ -22,8 +22,8 @@ pub use bridges::{
 };
 pub use memory::{
     CodeSyncReport, ContextEnrichOptions, EmbedOptions, HybridSearchResult, MemoryEngine,
-    MemoryError, SemanticCodeHit, SemanticCodeSearchResult, VaultIndexReport, VaultListResult,
-    VaultNoteContent, VaultNoteEntry, VaultSingleIndexSummary, VaultSummary,
+    MemoryError, MemorySearchFilter, SemanticCodeHit, SemanticCodeSearchResult, VaultIndexReport,
+    VaultListResult, VaultNoteContent, VaultNoteEntry, VaultSingleIndexSummary, VaultSummary,
 };
 pub use network::{
     parse_csv_filter, GraphNetworkFilter, GraphNetworkResponse, NetworkEdge, NetworkNode,

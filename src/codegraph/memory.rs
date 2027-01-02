@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use trimtab_retrieval::{
+    build_fts5_match_query, chunk_markdown, excerpt_whole_words, reciprocal_rank_fusion,
+    tokenize_identifiers, ChunkConfig, MarkdownChunk, RankedItem, RrfConfig, ScoreBreakdown,
+};
 
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
 use crate::codegraph::reindex_jobs::{ReindexPhase, RepoTracker};
@@ -28,10 +32,22 @@ const MAX_GIT_VAULT_NOTES: usize = 2_000;
 const MAX_GIT_VAULT_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const GIT_VAULT_LS_REMOTE_TIMEOUT_SECS: u64 = 30;
 const GIT_VAULT_CLONE_TIMEOUT_SECS: u64 = 90;
-const MAX_CHUNK_CHARS: usize = 1200;
 const EMBED_BATCH_SIZE: usize = 16;
 /// Seuil minimal de similarité cosinus pour injecter un résultat vectoriel dans `get_task_context` (D021).
 const MIN_CONTEXT_VECTOR_SCORE: f32 = 0.25;
+
+/// Filtres structurés Niveau 6 (Composite Retrieval, D029) pour `memory_search` MCP et HTTP.
+#[derive(Debug, Clone, Default)]
+pub struct MemorySearchFilter<'a> {
+    pub repo_id: Option<&'a str>,
+    pub vault_id: Option<&'a str>,
+    pub vault_role: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub path_prefix: Option<&'a str>,
+    pub doc_type: Option<&'a str>,
+    /// Par défaut `false` : exclut les notes marquées `superseded` / `archived` (autorité Niveau 7).
+    pub include_superseded: bool,
+}
 
 /// Options explicites d'enrichissement contextuel de `get_task_context` (D021, A2=a).
 #[derive(Debug, Clone, Copy, Default)]
@@ -251,8 +267,28 @@ pub struct VaultHit {
     pub vault_id: String,
     pub path: String,
     pub heading: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_weight: Option<f32>,
     pub excerpt: String,
     pub score: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_breakdown: Option<ScoreBreakdown>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -701,6 +737,12 @@ impl MemoryEngine {
                 params![project_id, vault.id, git_url, branch, commit_sha, notes_count],
             )
             .map_err(StorageError::from)?;
+            let mut all_chunks = Vec::new();
+            let cfg = ChunkConfig::default();
+            for n in notes {
+                all_chunks.extend(chunk_markdown(&n.rel_path, &n.content, &cfg));
+            }
+            replace_vault_chunks_tx(&tx, project_id, &vault.id, &vault.role, commit_sha, &all_chunks)?;
             tx.commit().map_err(StorageError::from)?;
             Ok(())
         })
@@ -710,7 +752,7 @@ impl MemoryEngine {
         &self,
         project_id: &str,
         vault_id: &str,
-    ) -> Result<Vec<VaultChunk>, MemoryError> {
+    ) -> Result<Vec<MarkdownChunk>, MemoryError> {
         let rows: Vec<(String, String)> =
             self.db
                 .with_conn(|conn| -> Result<Vec<(String, String)>, MemoryError> {
@@ -735,10 +777,30 @@ impl MemoryEngine {
                     Ok(out)
                 })?;
         let mut chunks = Vec::new();
+        let cfg = ChunkConfig::default();
         for (rel_path, content) in rows {
-            split_markdown_sections(&rel_path, &content, &mut chunks);
+            chunks.extend(chunk_markdown(&rel_path, &content, &cfg));
         }
         Ok(chunks)
+    }
+
+    /// Synchronise l'index SQLite FTS5 (`vault_chunks` + `vault_chunks_fts`) d'un vault
+    /// (fonctionne même lorsque `docs_embeddings` est `off`, D029).
+    pub fn sync_vault_fts_chunks(
+        &self,
+        project_id: &str,
+        vault: &ResolvedVault,
+        commit_sha: &str,
+        chunks: &[MarkdownChunk],
+    ) -> Result<(), MemoryError> {
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+            replace_vault_chunks_tx(&tx, project_id, &vault.id, &vault.role, commit_sha, chunks)?;
+            tx.commit().map_err(StorageError::from)?;
+            Ok(())
+        })
     }
 
     async fn index_vault_list(
@@ -754,11 +816,15 @@ impl MemoryEngine {
                 return Err(MemoryError::MissingVaultDir(v.path.clone()));
             }
         }
-        // Synchroniser d'abord tout vault Git natif dans le cache SQLite WAL (D012),
-        // afin que `vault_list`/`vault_read` disposent immédiatement du snapshot même si embeddings = off.
+        // Synchroniser d'abord tout vault Git natif dans le cache SQLite WAL (D012)
+        // et indexer les chunks FTS5 des vaults locaux afin que `memory_search` dispose
+        // immédiatement du canal lexical BM25 même si `docs_embeddings` vaut `off` (D029).
         for v in targets {
             if v.is_git() {
                 self.sync_git_vault(project_id, v, false).await?;
+            } else {
+                let local_chunks = collect_vault_chunks(&v.path)?;
+                self.sync_vault_fts_chunks(project_id, v, "", &local_chunks)?;
             }
         }
 
@@ -788,6 +854,13 @@ impl MemoryEngine {
                 .is_some_and(|c| c.model_fingerprint != model_fp);
             any_model_switched |= model_switched;
 
+            let commit_sha = if vault.is_git() {
+                self.read_git_vault_sync_state(project_id, &vault.id)?
+                    .map(|(sha, _, _)| sha)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             let chunks = if vault.is_git() {
                 self.collect_cached_git_vault_chunks(project_id, &vault.id)?
             } else {
@@ -817,7 +890,7 @@ impl MemoryEngine {
             for batch in chunks.chunks(EMBED_BATCH_SIZE) {
                 let texts: Vec<String> = batch
                     .iter()
-                    .map(|c| format!("{} — {}\n{}", c.rel_path, c.heading, c.body))
+                    .map(|c| format!("{} — {}\n{}", c.rel_path, c.section_path, c.body))
                     .collect();
                 let vectors = embedder.embed_batch(&texts).await?;
                 for (chunk, vec) in batch.iter().zip(vectors) {
@@ -833,6 +906,8 @@ impl MemoryEngine {
                         )
                     };
                     let id = deterministic_point_uuid(&alias, &key);
+                    let doc_type = chunk.meta.doc_type.as_deref().unwrap_or("");
+                    let updated_at = chunk.meta.effective_updated().unwrap_or("");
                     points.push(QdrantPoint {
                         id,
                         vector: vec,
@@ -843,7 +918,17 @@ impl MemoryEngine {
                             "vault_role": vault.role,
                             "path": chunk.rel_path,
                             "heading": chunk.heading,
-                            "excerpt": excerpt_chars(&chunk.body, 360),
+                            "section_path": chunk.section_path,
+                            "chunk_idx": chunk.chunk_idx,
+                            "start_line": chunk.start_line,
+                            "end_line": chunk.end_line,
+                            "commit_sha": commit_sha,
+                            "doc_type": doc_type,
+                            "doc_status": chunk.meta.status.as_str(),
+                            "updated_at": updated_at,
+                            "superseded_by": chunk.meta.superseded_by,
+                            "authority_weight": chunk.authority_weight,
+                            "excerpt": excerpt_whole_words(&chunk.body, 360),
                         }),
                     });
                 }
@@ -1547,8 +1632,8 @@ impl MemoryEngine {
         })
     }
 
-    /// Recherche sémantique dans les vecteurs Qdrant du graphe de code avec filtres `repo_id`,
-    /// `language` et `path_prefix` (avec repli déterministe SQLite si embeddings `off`).
+    /// Recherche hybride RRF (Qdrant cosinus + SQLite FTS5/BM25) sur le graphe de code avec
+    /// filtres `repo_id`, `language` et `path_prefix` (repli FTS5/SQLite si embeddings `off`, D029).
     pub async fn semantic_code_search(
         &self,
         project_id: &str,
@@ -1570,6 +1655,16 @@ impl MemoryEngine {
             .map(str::to_ascii_lowercase);
         let norm_repo = filter.repo_id.map(str::trim).filter(|s| !s.is_empty());
 
+        let fetch_cap = (cap * 3).clamp(cap, 50);
+        let lexical_hits: Vec<(CodeSymbol, f32)> = self
+            .codegraph
+            .search_symbols_fts_filtered(project_id, query, filter.clone(), fetch_cap)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(s, _)| s.kind != crate::codegraph::SymbolKind::Module)
+            .collect();
+
+        let mut vector_hits: Vec<SemanticCodeHit> = Vec::new();
         if pack.inference.code_embeddings.is_enabled() {
             if let Ok(embedder) =
                 EmbeddingClient::from_profile(pack.inference.code_embeddings.clone())
@@ -1594,14 +1689,12 @@ impl MemoryEngine {
                         }
                         let qdrant_filter = json!({ "must": must });
                         let alias = qdrant_collection_alias(project_id, "code");
-                        let fetch_cap = (cap * 3).clamp(cap, 50);
                         if let Ok(raw_hits) = self
                             .qdrant
                             .search(&alias, first, fetch_cap, Some(qdrant_filter))
                             .await
                         {
                             let mut seen = BTreeSet::new();
-                            let mut hits = Vec::new();
                             for hit in raw_hits {
                                 let Some(qname) = hit
                                     .payload
@@ -1635,27 +1728,19 @@ impl MemoryEngine {
                                             }
                                         }
                                         if seen.insert(sym.id) {
-                                            hits.push(SemanticCodeHit {
+                                            vector_hits.push(SemanticCodeHit {
                                                 symbol: sym,
                                                 score: hit.score,
                                             });
-                                            if hits.len() >= cap {
+                                            if vector_hits.len() >= fetch_cap {
                                                 break;
                                             }
                                         }
                                     }
                                 }
-                                if hits.len() >= cap {
+                                if vector_hits.len() >= fetch_cap {
                                     break;
                                 }
-                            }
-                            if !hits.is_empty() {
-                                return Ok(SemanticCodeSearchResult {
-                                    source: "qdrant_semantic",
-                                    project_id: project_id.to_string(),
-                                    query: query.to_string(),
-                                    hits,
-                                });
                             }
                         }
                     }
@@ -1663,14 +1748,20 @@ impl MemoryEngine {
             }
         }
 
-        // Repli déterministe filtré sur le graphe AST SQLite
-        let fallback_syms = self
-            .codegraph
-            .search_symbols_filtered(project_id, query, filter, cap)
-            .unwrap_or_default();
-        let hits = fallback_syms
+        if !vector_hits.is_empty() {
+            let fused = fuse_code_hits_rrf(&lexical_hits, &vector_hits, cap);
+            return Ok(SemanticCodeSearchResult {
+                source: "qdrant_semantic",
+                project_id: project_id.to_string(),
+                query: query.to_string(),
+                hits: fused,
+            });
+        }
+
+        let hits = lexical_hits
             .into_iter()
-            .map(|symbol| SemanticCodeHit { symbol, score: 1.0 })
+            .take(cap)
+            .map(|(symbol, score)| SemanticCodeHit { symbol, score })
             .collect();
         Ok(SemanticCodeSearchResult {
             source: "codegraph_sqlite_fallback",
@@ -1680,28 +1771,102 @@ impl MemoryEngine {
         })
     }
 
-    /// Recherche hybride Qdrant (vault + code) + voisinage tests SQLite (`code_edges`).
+    /// Recherche hybride RRF (SQLite FTS5/BM25 + Qdrant cosinus) sur vaults Obsidian + code,
+    /// enrichie du voisinage tests SQLite (`code_edges`).
     pub async fn hybrid_search(
         &self,
         project_id: &str,
         query: &str,
         limit: usize,
     ) -> Result<HybridSearchResult, MemoryError> {
+        self.hybrid_search_filtered(project_id, query, &MemorySearchFilter::default(), limit)
+            .await
+    }
+
+    /// Variante de [`Self::hybrid_search`] avec filtres structurés Niveau 6 (`repo_id`, `vault_id`,
+    /// `vault_role`, `language`, `path_prefix`, `doc_type`, `include_superseded`) et fusion RRF (D029).
+    pub async fn hybrid_search_filtered(
+        &self,
+        project_id: &str,
+        query: &str,
+        filter: &MemorySearchFilter<'_>,
+        limit: usize,
+    ) -> Result<HybridSearchResult, MemoryError> {
         let pack = self.require_pack(project_id)?;
         let cap = limit.clamp(1, 20);
+        let vault_cap = cap.min(10);
+        let fetch_cap = (cap * 3).clamp(cap, 30);
 
-        let vault_hits = self.search_vault_hits(&pack, query, cap.min(6)).await;
-        let mut code_symbols = self.search_code_hits(&pack, query, cap).await;
-        let mut seen_sym_ids: BTreeSet<i64> = code_symbols.iter().map(|s| s.id).collect();
+        // 1. Canal Vault : fusion parallèle SQLite FTS5/BM25 + Qdrant cosinus -> RRF + autorité.
+        self.ensure_local_vaults_fts_indexed(&pack);
+        let fts_vault_hits = self.search_vault_fts(&pack, query, filter, fetch_cap);
+        let vec_vault_hits = self
+            .search_vault_hits_filtered(&pack, query, filter, fetch_cap, 0.0)
+            .await;
+        let vault_hits = fuse_vault_hits_rrf(&fts_vault_hits, &vec_vault_hits, vault_cap);
 
-        // Complément déterministe SQLite si Qdrant n'a pas renvoyé de symboles code.
-        if code_symbols.is_empty() {
-            if let Ok(Some(slice)) = self.codegraph.build_context_slice(project_id, query, cap) {
-                for sym in slice.symbols {
-                    if seen_sym_ids.insert(sym.id) {
-                        code_symbols.push(sym);
-                    }
-                }
+        // 2. Canal Code : fusion parallèle SQLite FTS5/BM25 + Qdrant cosinus -> RRF.
+        let sym_filter = SymbolSearchFilter {
+            repo_id: filter.repo_id,
+            language: filter.language,
+            path_prefix: filter.path_prefix,
+        };
+        let fts_code_hits: Vec<(CodeSymbol, f32)> = self
+            .codegraph
+            .search_symbols_fts_filtered(project_id, query, sym_filter, fetch_cap)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(s, _)| s.kind != crate::codegraph::SymbolKind::Module)
+            .collect();
+
+        let repo_slice: Vec<String> = filter
+            .repo_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|r| vec![r.to_string()])
+            .unwrap_or_default();
+        let lang_owned = filter
+            .language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let lang_slice: Vec<&str> = lang_owned.iter().map(String::as_str).collect();
+        let code_vec_filter = CodeVectorFilter {
+            repo_ids: &repo_slice,
+            languages: &lang_slice,
+            min_score: 0.0,
+        };
+        let norm_prefix = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| p.replace('\\', "/").trim_start_matches('/').to_string());
+        let vec_code_hits: Vec<SemanticCodeHit> = self
+            .search_code_hits_scored(&pack, query, fetch_cap, &code_vec_filter)
+            .await
+            .into_iter()
+            .filter(|h| {
+                norm_prefix
+                    .as_deref()
+                    .is_none_or(|pfx| h.symbol.file_path.starts_with(pfx))
+            })
+            .collect();
+
+        let mut code_symbols: Vec<CodeSymbol> =
+            fuse_code_hits_rrf(&fts_code_hits, &vec_code_hits, cap)
+                .into_iter()
+                .map(|h| h.symbol)
+                .collect();
+
+        if code_symbols.is_empty() && filter.path_prefix.is_none() {
+            if let Ok(Some(slice)) = self.codegraph.build_context_slice_filtered(
+                project_id,
+                query,
+                cap,
+                &repo_slice,
+                &lang_slice,
+            ) {
+                code_symbols = slice.symbols;
             }
         }
 
@@ -1720,20 +1885,140 @@ impl MemoryEngine {
         })
     }
 
-    async fn search_vault_hits(
-        &self,
-        pack: &LoadedPack,
-        query: &str,
-        limit: usize,
-    ) -> Vec<VaultHit> {
-        self.search_vault_hits_min_score(pack, query, limit, 0.0)
-            .await
+    fn ensure_local_vaults_fts_indexed(&self, pack: &LoadedPack) {
+        let project_id = pack.project_id.as_str();
+        for vault in &pack.vaults {
+            if vault.is_git() || !vault.path.is_dir() {
+                continue;
+            }
+            let existing: i64 = self
+                .db
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(1) FROM vault_chunks WHERE project_id = ?1 AND vault_id = ?2",
+                        params![project_id, vault.id],
+                        |r| r.get(0),
+                    )
+                    .map_err(StorageError::from)
+                })
+                .unwrap_or(0);
+            if existing == 0 {
+                if let Ok(chunks) = collect_vault_chunks(&vault.path) {
+                    let _ = self.sync_vault_fts_chunks(project_id, vault, "", &chunks);
+                }
+            }
+        }
     }
 
-    async fn search_vault_hits_min_score(
+    fn search_vault_fts(
         &self,
         pack: &LoadedPack,
         query: &str,
+        filter: &MemorySearchFilter<'_>,
+        limit: usize,
+    ) -> Vec<VaultHit> {
+        let Some(fts_query) = build_fts5_match_query(query) else {
+            return Vec::new();
+        };
+        let cap = i64::try_from(limit.clamp(1, 50)).unwrap_or(20);
+        let vault_id = filter.vault_id.map(str::trim).filter(|s| !s.is_empty());
+        let vault_role = filter
+            .vault_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let doc_type = filter
+            .doc_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let path_like = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| format!("{}%", p.replace('\\', "/").trim_start_matches('/')));
+        let include_superseded = i64::from(filter.include_superseded);
+
+        self.db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT c.vault_id, c.rel_path, c.heading, c.section_path,
+                                c.start_line, c.end_line, c.commit_sha, c.doc_type,
+                                c.doc_status, c.updated_at, c.superseded_by,
+                                c.authority_weight, c.body,
+                                (-bm25(vault_chunks_fts, 3.0, 5.0, 4.0, 2.0, 1.5)) AS bm25_score
+                         FROM vault_chunks_fts
+                         JOIN vault_chunks c ON c.id = vault_chunks_fts.rowid
+                         WHERE vault_chunks_fts MATCH ?1
+                           AND c.project_id = ?2
+                           AND (?3 IS NULL OR c.vault_id = ?3)
+                           AND (?4 IS NULL OR LOWER(c.vault_role) = ?4)
+                           AND (?5 IS NULL OR LOWER(c.doc_type) = ?5)
+                           AND (?6 IS NULL OR c.rel_path LIKE ?6)
+                           AND (?7 = 1 OR (c.doc_status NOT IN ('superseded', 'archived') AND c.superseded_by IS NULL))
+                         ORDER BY (bm25_score * c.authority_weight) DESC, c.rel_path ASC, c.start_line ASC
+                         LIMIT ?8",
+                    )
+                    .map_err(StorageError::from)?;
+                let rows = stmt
+                    .query_map(
+                        params![
+                            fts_query,
+                            pack.project_id,
+                            vault_id,
+                            vault_role,
+                            doc_type,
+                            path_like,
+                            include_superseded,
+                            cap
+                        ],
+                        |r| {
+                            let body: String = r.get(12)?;
+                            let start_i64: i64 = r.get(4)?;
+                            let end_i64: i64 = r.get(5)?;
+                            let commit_raw: String = r.get(6)?;
+                            let doc_type_raw: String = r.get(7)?;
+                            let doc_status_raw: String = r.get(8)?;
+                            let updated_raw: String = r.get(9)?;
+                            let superseded_by: Option<String> = r.get(10)?;
+                            let authority_f64: f64 = r.get(11)?;
+                            let bm25_f64: f64 = r.get(13)?;
+                            let section_raw: String = r.get(3)?;
+                            Ok(VaultHit {
+                                vault_id: r.get(0)?,
+                                path: r.get(1)?,
+                                heading: r.get(2)?,
+                                section_path: (!section_raw.is_empty()).then_some(section_raw),
+                                start_line: usize::try_from(start_i64.max(1)).ok(),
+                                end_line: usize::try_from(end_i64.max(1)).ok(),
+                                commit_sha: (!commit_raw.is_empty()).then_some(commit_raw),
+                                doc_type: (!doc_type_raw.is_empty()).then_some(doc_type_raw),
+                                doc_status: (!doc_status_raw.is_empty()).then_some(doc_status_raw),
+                                updated_at: (!updated_raw.is_empty()).then_some(updated_raw),
+                                superseded_by,
+                                authority_weight: Some(authority_f64 as f32),
+                                excerpt: excerpt_whole_words(&body, 360),
+                                score: (bm25_f64 as f32).max(0.0),
+                                score_breakdown: None,
+                            })
+                        },
+                    )
+                    .map_err(StorageError::from)?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row.map_err(StorageError::from)?);
+                }
+                Ok::<_, StorageError>(out)
+            })
+            .unwrap_or_default()
+    }
+
+    async fn search_vault_hits_filtered(
+        &self,
+        pack: &LoadedPack,
+        query: &str,
+        filter: &MemorySearchFilter<'_>,
         limit: usize,
         min_score: f32,
     ) -> Vec<VaultHit> {
@@ -1751,59 +2036,201 @@ impl MemoryEngine {
             return Vec::new();
         };
         let alias = qdrant_collection_alias(&pack.project_id, "docs");
-        let Ok(hits) = self.qdrant.search(&alias, first, limit, None).await else {
+        let mut must = vec![json!({
+            "key": "project_id",
+            "match": { "value": pack.project_id }
+        })];
+        if let Some(vid) = filter.vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            must.push(json!({
+                "key": "vault_id",
+                "match": { "value": vid }
+            }));
+        }
+        if let Some(role) = filter.vault_role.map(str::trim).filter(|s| !s.is_empty()) {
+            must.push(json!({
+                "key": "vault_role",
+                "match": { "value": role }
+            }));
+        }
+        if let Some(dt) = filter.doc_type.map(str::trim).filter(|s| !s.is_empty()) {
+            must.push(json!({
+                "key": "doc_type",
+                "match": { "value": dt }
+            }));
+        }
+        let qdrant_filter = Some(json!({ "must": must }));
+        let Ok(hits) = self
+            .qdrant
+            .search(&alias, first, limit, qdrant_filter)
+            .await
+        else {
             return Vec::new();
         };
+
+        let norm_prefix = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| p.replace('\\', "/").trim_start_matches('/').to_string());
+        let norm_vid = filter.vault_id.map(str::trim).filter(|s| !s.is_empty());
+        let norm_role = filter
+            .vault_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let norm_doc_type = filter
+            .doc_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+
         hits.into_iter()
             .filter(|hit| hit.score >= min_score)
-            .map(|hit| VaultHit {
-                vault_id: hit
+            .filter_map(|hit| {
+                let vault_id = hit
                     .payload
                     .get("vault_id")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("default")
-                    .to_string(),
-                path: hit
+                    .to_string();
+                let vault_role = hit
+                    .payload
+                    .get("vault_role")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let path = hit
                     .payload
                     .get("path")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("")
-                    .to_string(),
-                heading: hit
+                    .to_string();
+                let doc_type = hit
                     .payload
-                    .get("heading")
+                    .get("doc_type")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                excerpt: hit
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let doc_status = hit
                     .payload
-                    .get("excerpt")
+                    .get("doc_status")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                score: hit.score,
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let superseded_by = hit
+                    .payload
+                    .get("superseded_by")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                if let Some(vid) = norm_vid {
+                    if vault_id != vid {
+                        return None;
+                    }
+                }
+                if let Some(ref role) = norm_role {
+                    if !vault_role.eq_ignore_ascii_case(role) {
+                        return None;
+                    }
+                }
+                if let Some(ref dt) = norm_doc_type {
+                    if !doc_type
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(dt))
+                    {
+                        return None;
+                    }
+                }
+                if let Some(ref pfx) = norm_prefix {
+                    if !path.starts_with(pfx.as_str()) {
+                        return None;
+                    }
+                }
+                if !filter.include_superseded
+                    && (superseded_by.is_some()
+                        || matches!(doc_status.as_deref(), Some("superseded" | "archived")))
+                {
+                    return None;
+                }
+
+                let start_line = hit
+                    .payload
+                    .get("start_line")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok());
+                let end_line = hit
+                    .payload
+                    .get("end_line")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok());
+                let section_path = hit
+                    .payload
+                    .get("section_path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let commit_sha = hit
+                    .payload
+                    .get("commit_sha")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let updated_at = hit
+                    .payload
+                    .get("updated_at")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let authority_weight = hit
+                    .payload
+                    .get("authority_weight")
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32);
+
+                Some(VaultHit {
+                    vault_id,
+                    path,
+                    heading: hit
+                        .payload
+                        .get("heading")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    section_path,
+                    start_line,
+                    end_line,
+                    commit_sha,
+                    doc_type,
+                    doc_status,
+                    updated_at,
+                    superseded_by,
+                    authority_weight,
+                    excerpt: hit
+                        .payload
+                        .get("excerpt")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    score: hit.score,
+                    score_breakdown: None,
+                })
             })
             .collect()
     }
 
-    async fn search_code_hits(
-        &self,
-        pack: &LoadedPack,
-        query: &str,
-        limit: usize,
-    ) -> Vec<CodeSymbol> {
-        let filter = CodeVectorFilter::default();
-        self.search_code_hits_filtered(pack, query, limit, &filter)
-            .await
-    }
-
-    async fn search_code_hits_filtered(
+    async fn search_code_hits_scored(
         &self,
         pack: &LoadedPack,
         query: &str,
         limit: usize,
         filter_opts: &CodeVectorFilter<'_>,
-    ) -> Vec<CodeSymbol> {
+    ) -> Vec<SemanticCodeHit> {
         if !pack.inference.code_embeddings.is_enabled() {
             return Vec::new();
         }
@@ -1875,7 +2302,10 @@ impl MemoryEngine {
                         continue;
                     }
                     if seen.insert(sym.id) {
-                        out.push(sym);
+                        out.push(SemanticCodeHit {
+                            symbol: sym,
+                            score: hit.score,
+                        });
                     }
                 }
             }
@@ -1904,8 +2334,8 @@ impl MemoryEngine {
         related_tests
     }
 
-    /// Enrichit le paquet JSON *Just-In-Time* en hybride (Qdrant + SQLite) avec filtrage par
-    /// profil et domaines (D021, A2=a) et repli gracieux.
+    /// Enrichit le paquet JSON *Just-In-Time* en hybride RRF (SQLite FTS5 + Qdrant) avec filtrage
+    /// par profil, domaines et autorité (D021, D029) et repli gracieux.
     pub async fn enrich_task_context(&self, packet: &mut TaskContextPacket) {
         self.enrich_task_context_with(packet, ContextEnrichOptions::default())
             .await;
@@ -1945,8 +2375,13 @@ impl MemoryEngine {
         }
 
         let vault_hits = if want_vault {
-            self.search_vault_hits_min_score(&pack, &query, 6, MIN_CONTEXT_VECTOR_SCORE)
-                .await
+            let v_filter = MemorySearchFilter::default();
+            self.ensure_local_vaults_fts_indexed(&pack);
+            let fts_v = self.search_vault_fts(&pack, &query, &v_filter, 12);
+            let vec_v = self
+                .search_vault_hits_filtered(&pack, &query, &v_filter, 12, MIN_CONTEXT_VECTOR_SCORE)
+                .await;
+            fuse_vault_hits_rrf(&fts_v, &vec_v, 6)
         } else {
             Vec::new()
         };
@@ -1968,9 +2403,51 @@ impl MemoryEngine {
                 languages: &target_langs,
                 min_score: MIN_CONTEXT_VECTOR_SCORE,
             };
-            code_symbols = self
-                .search_code_hits_filtered(&pack, &code_query, 6, &vec_filter)
+            let vec_code = self
+                .search_code_hits_scored(&pack, &code_query, 12, &vec_filter)
                 .await;
+
+            // Recherche lexicale FTS5 filtrée par dépôts/langages en parallèle du vectoriel.
+            let mut fts_code: Vec<(CodeSymbol, f32)> = Vec::new();
+            let repo_opts: Vec<Option<&str>> = if target_repos.is_empty() {
+                vec![None]
+            } else {
+                target_repos.iter().map(|r| Some(r.as_str())).collect()
+            };
+            let lang_opts: Vec<Option<&str>> = if target_langs.is_empty() {
+                vec![None]
+            } else {
+                target_langs.iter().copied().map(Some).collect()
+            };
+            let mut seen_fts = BTreeSet::new();
+            for &r_opt in &repo_opts {
+                for &l_opt in &lang_opts {
+                    if let Ok(found) = self.codegraph.search_symbols_fts_filtered(
+                        &packet.project_id,
+                        &code_query,
+                        SymbolSearchFilter {
+                            repo_id: r_opt,
+                            language: l_opt,
+                            path_prefix: None,
+                        },
+                        8,
+                    ) {
+                        for (sym, sc) in found {
+                            if sym.kind != crate::codegraph::SymbolKind::Module
+                                && seen_fts.insert(sym.id)
+                            {
+                                fts_code.push((sym, sc));
+                            }
+                        }
+                    }
+                }
+            }
+
+            code_symbols = fuse_code_hits_rrf(&fts_code, &vec_code, 6)
+                .into_iter()
+                .map(|h| h.symbol)
+                .collect();
+
             if code_symbols.is_empty() {
                 if let Ok(Some(slice)) = self.codegraph.build_context_slice_filtered(
                     &packet.project_id,
@@ -2200,11 +2677,152 @@ struct CursorUpdate<'a> {
     details_json: &'a str,
 }
 
-struct VaultChunk {
-    rel_path: String,
-    heading: String,
-    chunk_idx: usize,
-    body: String,
+fn replace_vault_chunks_tx(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    vault_id: &str,
+    vault_role: &str,
+    commit_sha: &str,
+    chunks: &[MarkdownChunk],
+) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM vault_chunks WHERE project_id = ?1 AND vault_id = ?2",
+        params![project_id, vault_id],
+    )?;
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO vault_chunks
+            (project_id, vault_id, vault_role, rel_path, heading, section_path,
+             chunk_idx, start_line, end_line, commit_sha, doc_type, doc_status,
+             updated_at, superseded_by, authority_weight, body, tokens)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+    )?;
+    for chunk in chunks {
+        let chunk_idx = i64::try_from(chunk.chunk_idx).unwrap_or(0);
+        let start_line = i64::try_from(chunk.start_line).unwrap_or(1);
+        let end_line = i64::try_from(chunk.end_line).unwrap_or(start_line);
+        let doc_type = chunk.meta.doc_type.as_deref().unwrap_or("");
+        let updated_at = chunk.meta.effective_updated().unwrap_or("");
+        let token_bag = tokenize_identifiers(&format!(
+            "{} {} {} {}",
+            chunk.rel_path, chunk.heading, chunk.section_path, chunk.body
+        ))
+        .join(" ");
+        stmt.execute(params![
+            project_id,
+            vault_id,
+            vault_role,
+            chunk.rel_path,
+            chunk.heading,
+            chunk.section_path,
+            chunk_idx,
+            start_line,
+            end_line,
+            commit_sha,
+            doc_type,
+            chunk.meta.status.as_str(),
+            updated_at,
+            chunk.meta.superseded_by,
+            f64::from(chunk.authority_weight),
+            chunk.body,
+            token_bag,
+        ])?;
+    }
+    Ok(())
+}
+
+fn vault_hit_key(hit: &VaultHit) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        hit.vault_id,
+        hit.path,
+        hit.start_line.unwrap_or(0),
+        hit.heading
+    )
+}
+
+fn fuse_vault_hits_rrf(
+    fts_hits: &[VaultHit],
+    vec_hits: &[VaultHit],
+    limit: usize,
+) -> Vec<VaultHit> {
+    if fts_hits.is_empty() && vec_hits.is_empty() {
+        return Vec::new();
+    }
+    let mut by_key: HashMap<String, VaultHit> =
+        HashMap::with_capacity(fts_hits.len() + vec_hits.len());
+    let mut lex_items = Vec::with_capacity(fts_hits.len());
+    for h in fts_hits {
+        let key = vault_hit_key(h);
+        let auth = h.authority_weight.unwrap_or(1.0);
+        lex_items.push(RankedItem::new(key.clone(), h.score).with_authority(auth));
+        by_key.entry(key).or_insert_with(|| h.clone());
+    }
+    let mut vec_items = Vec::with_capacity(vec_hits.len());
+    for h in vec_hits {
+        let key = vault_hit_key(h);
+        let auth = h.authority_weight.unwrap_or(1.0);
+        vec_items.push(RankedItem::new(key.clone(), h.score).with_authority(auth));
+        by_key.entry(key).or_insert_with(|| h.clone());
+    }
+
+    let fused = reciprocal_rank_fusion(&lex_items, &vec_items, &RrfConfig::default());
+    let mut out = Vec::with_capacity(limit.min(fused.len()));
+    for item in fused.into_iter().take(limit) {
+        if let Some(mut hit) = by_key.remove(&item.id) {
+            hit.score = item.rrf_score;
+            hit.authority_weight = Some(item.authority_weight);
+            hit.score_breakdown = Some(ScoreBreakdown {
+                rrf_score: item.rrf_score,
+                lexical_rank: item.lexical_rank,
+                lexical_score: item.lexical_score,
+                vector_rank: item.vector_rank,
+                vector_score: item.vector_score,
+                authority_weight: item.authority_weight,
+            });
+            out.push(hit);
+        }
+    }
+    out
+}
+
+fn fuse_code_hits_rrf(
+    fts_hits: &[(CodeSymbol, f32)],
+    vec_hits: &[SemanticCodeHit],
+    limit: usize,
+) -> Vec<SemanticCodeHit> {
+    if fts_hits.is_empty() && vec_hits.is_empty() {
+        return Vec::new();
+    }
+    let mut by_id: HashMap<String, CodeSymbol> =
+        HashMap::with_capacity(fts_hits.len() + vec_hits.len());
+    let mut lex_items = Vec::with_capacity(fts_hits.len());
+    for (sym, score) in fts_hits {
+        let key = sym.id.to_string();
+        lex_items.push(RankedItem::new(key.clone(), *score));
+        by_id.entry(key).or_insert_with(|| sym.clone());
+    }
+    let mut vec_items = Vec::with_capacity(vec_hits.len());
+    for h in vec_hits {
+        let key = h.symbol.id.to_string();
+        vec_items.push(RankedItem::new(key.clone(), h.score));
+        by_id.entry(key).or_insert_with(|| h.symbol.clone());
+    }
+
+    let cfg = RrfConfig {
+        apply_authority: false,
+        ..RrfConfig::default()
+    };
+    let fused = reciprocal_rank_fusion(&lex_items, &vec_items, &cfg);
+    let mut out = Vec::with_capacity(limit.min(fused.len()));
+    for item in fused.into_iter().take(limit) {
+        if let Some(symbol) = by_id.remove(&item.id) {
+            out.push(SemanticCodeHit {
+                symbol,
+                score: item.rrf_score,
+            });
+        }
+    }
+    out
 }
 
 /// Parcourt un vault Obsidian en excluant strictement `90-Archives/` et `99-Pieces-jointes/` (D004).
@@ -2257,14 +2875,15 @@ fn discover_vault_markdown_files(root: &Path) -> Result<Vec<(String, PathBuf, u6
     Ok(md_files)
 }
 
-fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
+fn collect_vault_chunks(root: &Path) -> Result<Vec<MarkdownChunk>, MemoryError> {
     let md_files = discover_vault_markdown_files(root)?;
     let mut chunks = Vec::new();
+    let cfg = ChunkConfig::default();
     for (rel_path, abs_path, _) in md_files {
         let Ok(content) = std::fs::read_to_string(&abs_path) else {
             continue;
         };
-        split_markdown_sections(&rel_path, &content, &mut chunks);
+        chunks.extend(chunk_markdown(&rel_path, &content, &cfg));
     }
     Ok(chunks)
 }
@@ -2371,48 +2990,16 @@ fn read_local_git_head(repo_dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn split_markdown_sections(rel_path: &str, content: &str, out: &mut Vec<VaultChunk>) {
-    let mut current_heading = rel_path.to_string();
-    let mut buf = String::new();
-    let mut idx = 0usize;
-
-    for line in content.lines() {
-        if line.starts_with('#') {
-            if !buf.trim().is_empty() {
-                out.push(VaultChunk {
-                    rel_path: rel_path.to_string(),
-                    heading: current_heading.clone(),
-                    chunk_idx: idx,
-                    body: truncate_chars(buf.trim(), MAX_CHUNK_CHARS),
-                });
-                idx += 1;
-                buf.clear();
-            }
-            current_heading = line.trim_start_matches('#').trim().to_string();
-        } else {
-            if buf.len() < MAX_CHUNK_CHARS {
-                buf.push_str(line);
-                buf.push('\n');
-            }
-        }
-    }
-
-    if !buf.trim().is_empty() {
-        out.push(VaultChunk {
-            rel_path: rel_path.to_string(),
-            heading: current_heading,
-            chunk_idx: idx,
-            body: truncate_chars(buf.trim(), MAX_CHUNK_CHARS),
-        });
-    }
-}
-
-fn hash_vault_chunks(chunks: &[VaultChunk]) -> String {
+fn hash_vault_chunks(chunks: &[MarkdownChunk]) -> String {
     let mut hasher = Sha256::new();
     for c in chunks {
         hasher.update(c.rel_path.as_bytes());
         hasher.update(b"\0");
-        hasher.update(c.heading.as_bytes());
+        hasher.update(c.section_path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update((c.start_line as u64).to_le_bytes());
+        hasher.update((c.end_line as u64).to_le_bytes());
+        hasher.update(c.meta.status.as_str().as_bytes());
         hasher.update(b"\0");
         hasher.update(c.body.as_bytes());
         hasher.update(b"\0");
@@ -2428,34 +3015,21 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Extrait affichable d'un passage : coupé au dernier mot entier avant `max_chars` caractères et
-/// suivi de points de suspension, pour qu'une coupure se voie.
-fn excerpt_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
-    }
-    let head: String = s.chars().take(max_chars).collect();
-    let whole_words = head
-        .rfind(char::is_whitespace)
-        .and_then(|cut| head.get(..cut))
-        .map(str::trim_end)
-        .filter(|kept| !kept.is_empty())
-        .unwrap_or(&head);
-    format!("{whole_words}…")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::excerpt_chars;
+    use trimtab_retrieval::excerpt_whole_words;
 
     #[test]
     fn excerpt_is_cut_on_a_whole_word() {
-        assert_eq!(excerpt_chars("court", 20), "court");
+        assert_eq!(excerpt_whole_words("court", 20), "court");
         assert_eq!(
-            excerpt_chars("établissements d'enseignement publics", 22),
+            excerpt_whole_words("établissements d'enseignement publics", 22),
             "établissements…"
         );
         // Aucun espace avant la limite : coupe nette, toujours signalée.
-        assert_eq!(excerpt_chars("anticonstitutionnellement", 6), "antico…");
+        assert_eq!(
+            excerpt_whole_words("anticonstitutionnellement", 6),
+            "antico…"
+        );
     }
 }

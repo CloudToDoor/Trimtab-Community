@@ -82,6 +82,20 @@ pub struct MemorySearchQuery {
     pub q: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    #[serde(default)]
+    pub vault_role: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub path_prefix: Option<String>,
+    #[serde(default)]
+    pub doc_type: Option<String>,
+    #[serde(default)]
+    pub include_superseded: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,9 +255,18 @@ pub async fn memory_search(
     Query(q): Query<MemorySearchQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
+    let filter = crate::codegraph::MemorySearchFilter {
+        repo_id: q.repo_id.as_deref(),
+        vault_id: q.vault_id.as_deref(),
+        vault_role: q.vault_role.as_deref(),
+        language: q.language.as_deref(),
+        path_prefix: q.path_prefix.as_deref(),
+        doc_type: q.doc_type.as_deref(),
+        include_superseded: q.include_superseded,
+    };
     let res = state
         .memory
-        .hybrid_search(&project_id, &q.q, q.limit)
+        .hybrid_search_filtered(&project_id, &q.q, &filter, q.limit)
         .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(res)))
