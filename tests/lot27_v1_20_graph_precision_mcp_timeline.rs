@@ -691,3 +691,96 @@ pub fn run_d029_hybrid_search() -> usize {
 
     Ok(())
 }
+
+/// Régression R-0006 (issue #30) : indexation complète d'un dépôt Rust de 150 fichiers /
+/// ~750+ symboles avec imports croisés et homonymes (`new`, `run`) — la résolution d'arêtes
+/// 5 paliers en mémoire hors verrou SQLite doit rester largement sous 15 s (au lieu de 25+ min
+/// avec la sous-requête corrélée SQLite) tout en laissant `health_check()` instantané.
+#[tokio::test]
+async fn edge_resolution_scales_linearly_on_150_rust_files_regression_r0006(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempdir()?;
+    let packs_dir = tmp.path().join("packs");
+    let db_path = tmp.path().join("trimtab.db");
+    let work_dir = tmp.path().join("work");
+    let repo_dir = tmp.path().join("big_rust_repo");
+    std::fs::create_dir_all(repo_dir.join("src"))?;
+    let _vault_dir = write_demo_pack(&packs_dir)?;
+
+    for idx in 0..150_usize {
+        let prev = if idx == 0 { 149 } else { idx - 1 };
+        let src = format!(
+            "use crate::mod_{prev}::helper_{prev};\n\
+             use crate::mod_{prev}::Service_{prev};\n\
+             pub struct Service_{idx};\n\
+             impl Service_{idx} {{\n\
+                 pub fn new() -> Self {{ Self }}\n\
+                 pub fn run(&self) {{ helper_{prev}(); local_step_{idx}(); }}\n\
+             }}\n\
+             pub fn helper_{idx}() {{ local_step_{idx}(); }}\n\
+             fn local_step_{idx}() {{ let _ = new(); }}\n\
+             pub fn unique_entry_{idx}() {{ helper_{idx}(); helper_{prev}(); }}\n"
+        );
+        std::fs::write(repo_dir.join(format!("src/mod_{idx}.rs")), src)?;
+    }
+    // Fichier appelant sans `new()` ni `run()` locaux : doit marquer ces appels `ambiguous`.
+    std::fs::write(
+        repo_dir.join("src/caller_multi.rs"),
+        "pub fn dispatch_all() { let _ = new(); run(); }\n",
+    )?;
+
+    let (state, _app) = build_app(&db_path, &packs_dir, &work_dir)?;
+    let actor = ActorContext::agent("bench-r0006", "sess-r0006");
+
+    let started = std::time::Instant::now();
+    let report = state.codegraph.reindex_directory(
+        &actor,
+        "demo",
+        "big-rust",
+        &repo_dir,
+        Some("r0006-sha".to_string()),
+    )?;
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.files_indexed, 151);
+    assert!(
+        report.symbols_indexed >= 700,
+        "symboles attendus >= 700, obtenu {}",
+        report.symbols_indexed
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(15),
+        "régression perf R-0006 : résolution 150 fichiers trop lente ({elapsed:?})"
+    );
+    state.db.health_check()?;
+
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT confidence, COUNT(1)
+         FROM code_edges
+         WHERE project_id = 'demo' AND repo_id = 'big-rust'
+         GROUP BY confidence",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut by_conf = std::collections::BTreeMap::new();
+    for row in rows {
+        let (conf, count) = row?;
+        by_conf.insert(conf, count);
+    }
+    assert!(
+        by_conf.get("same_file").copied().unwrap_or(0) > 0,
+        "arêtes same_file attendues : {by_conf:?}"
+    );
+    assert!(
+        by_conf.get("imported").copied().unwrap_or(0)
+            + by_conf.get("unique_name").copied().unwrap_or(0)
+            > 0,
+        "arêtes imported/unique_name attendues : {by_conf:?}"
+    );
+    assert!(
+        by_conf.get("ambiguous").copied().unwrap_or(0) > 0,
+        "arêtes ambiguous (new/run) attendues : {by_conf:?}"
+    );
+
+    Ok(())
+}

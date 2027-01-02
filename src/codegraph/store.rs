@@ -1,6 +1,6 @@
 //! Moteur d'indexation incrémentale et de requêtage exact du graphe de code (D007, D011, D012, D015).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -658,53 +658,147 @@ impl CodeGraphEngine {
         Ok(report)
     }
 
-    /// Résout les cibles internes des arêtes par tranches de `EDGE_RESOLVE_BATCH` lignes, chaque
-    /// tranche dans sa propre transaction courte.
+    /// Résout les cibles internes des arêtes hors verrou SQLite (index en mémoire O(S + I + E),
+    /// correctif R-0006 / #30), puis applique les mises à jour par tranches courtes de
+    /// `EDGE_RESOLVE_BATCH` lignes afin de ne jamais bloquer `/healthz` ni les autres requêtes.
     fn resolve_internal_edge_targets_batched(
         &self,
         project_id: &str,
         repo_id: &str,
         tracker: Option<&RepoTracker>,
     ) -> Result<(), CodeGraphError> {
+        if let Some(t) = tracker {
+            t.check_blocking()?;
+        }
+        let (raw_symbols, raw_imports) = self.db.with_conn(|conn| {
+            let mut sym_stmt = conn
+                .prepare_cached(
+                    "SELECT id, file_id, name, qualified_name
+                     FROM code_symbols
+                     WHERE project_id = ?1 AND repo_id = ?2
+                     ORDER BY id ASC",
+                )
+                .map_err(StorageError::from)?;
+            let sym_rows = sym_stmt
+                .query_map(params![project_id, repo_id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(StorageError::from)?;
+            let mut symbols = Vec::new();
+            for row in sym_rows {
+                symbols.push(row.map_err(StorageError::from)?);
+            }
+
+            let mut imp_stmt = conn
+                .prepare_cached(
+                    "SELECT DISTINCT src.file_id, imp.dst_target
+                     FROM code_edges imp
+                     JOIN code_symbols src ON src.id = imp.src_symbol_id
+                     WHERE imp.project_id = ?1 AND imp.repo_id = ?2 AND imp.kind = 'imports'",
+                )
+                .map_err(StorageError::from)?;
+            let imp_rows = imp_stmt
+                .query_map(params![project_id, repo_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(StorageError::from)?;
+            let mut imports = Vec::new();
+            for row in imp_rows {
+                imports.push(row.map_err(StorageError::from)?);
+            }
+
+            Ok::<_, CodeGraphError>((symbols, imports))
+        })?;
+
+        if raw_symbols.is_empty() {
+            return Ok(());
+        }
+
+        // Construction des index de résolution en mémoire (zéro verrou SQLite tenu).
+        let index = EdgeResolutionIndex::build(raw_symbols, raw_imports);
+
         let mut last_id = 0_i64;
         loop {
             if let Some(t) = tracker {
                 t.check_blocking()?;
             }
-            let next = self.db.with_conn(|conn| {
-                let tx = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
+            let batch = self.db.with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT id, src_symbol_id, dst_target
+                         FROM code_edges
+                         WHERE project_id = ?1 AND repo_id = ?2
+                           AND dst_symbol_id IS NULL AND id > ?3
+                         ORDER BY id ASC
+                         LIMIT ?4",
+                    )
                     .map_err(StorageError::from)?;
-                let bounds: Option<(i64, i64, i64)> = tx
-                    .query_row(
-                        "SELECT MIN(id), MAX(id), COUNT(1) FROM (
-                            SELECT id FROM code_edges
-                            WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL AND id > ?3
-                            ORDER BY id LIMIT ?4)",
+                let rows = stmt
+                    .query_map(
                         params![project_id, repo_id, last_id, EDGE_RESOLVE_BATCH],
                         |row| {
-                            Ok(match (row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?) {
-                                (Some(lo), Some(hi)) => Some((lo, hi, row.get::<_, i64>(2)?)),
-                                _ => None,
-                            })
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
                         },
                     )
                     .map_err(StorageError::from)?;
-                let Some((lo, hi, count)) = bounds else {
-                    return Ok::<_, CodeGraphError>(None);
-                };
-                resolve_internal_edge_targets(&tx, project_id, repo_id, lo, hi)?;
-                tx.commit().map_err(StorageError::from)?;
-                Ok(Some((hi, count)))
-            })?;
-            match next {
-                Some((hi, count)) => {
-                    last_id = hi;
-                    if count < EDGE_RESOLVE_BATCH {
-                        break;
-                    }
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row.map_err(StorageError::from)?);
                 }
-                None => break,
+                Ok::<_, CodeGraphError>(out)
+            })?;
+
+            let Some((hi, _, _)) = batch.last() else {
+                break;
+            };
+            let hi = *hi;
+            let count = i64::try_from(batch.len()).unwrap_or(i64::MAX);
+
+            // Résolution 5 paliers en mémoire hors verrou SQLite.
+            let mut updates: Vec<(i64, Option<i64>, &'static str)> = Vec::new();
+            for (edge_id, src_symbol_id, dst_target) in &batch {
+                if let Some((dst_symbol_id, confidence)) =
+                    index.resolve(*src_symbol_id, dst_target.as_str())
+                {
+                    updates.push((*edge_id, dst_symbol_id, confidence));
+                }
+            }
+
+            if !updates.is_empty() {
+                self.db.with_conn(|conn| {
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(StorageError::from)?;
+                    {
+                        let mut upd = tx
+                            .prepare_cached(
+                                "UPDATE code_edges
+                                 SET dst_symbol_id = ?2, confidence = ?3
+                                 WHERE id = ?1",
+                            )
+                            .map_err(StorageError::from)?;
+                        for (edge_id, dst_symbol_id, confidence) in &updates {
+                            upd.execute(params![edge_id, dst_symbol_id, confidence])
+                                .map_err(StorageError::from)?;
+                        }
+                    }
+                    tx.commit().map_err(StorageError::from)?;
+                    Ok::<_, CodeGraphError>(())
+                })?;
+            }
+
+            last_id = hi;
+            if count < EDGE_RESOLVE_BATCH {
+                break;
             }
         }
         Ok(())
@@ -1751,157 +1845,128 @@ fn replace_file_graph(
     Ok((parsed.symbols.len(), edges_inserted))
 }
 
-/// Résolution hiérarchique des arêtes par niveau de confiance (D029 Lot 3) :
+/// Index en mémoire de résolution des arêtes AST à 5 paliers (D029, correctif R-0006 / #30) :
 /// 1. `exact` : correspondance exacte sur `qualified_name` ;
-/// 2. `same_file` : même `name` dans le même fichier source (`file_id` identique) ;
-/// 3. `imported` : même `name` dans un module explicitement importé par le fichier source ;
-/// 4. `unique_name` : même `name` uniquement s'il est **unique** dans le dépôt (`COUNT = 1`) ;
-/// 5. `ambiguous` : si plusieurs symboles partagent le même `name` sans désambiguïsation,
-///    `dst_symbol_id` reste `NULL` afin d'éliminer les faux positifs (`new`, `default`, `run`…).
-fn resolve_internal_edge_targets(
-    tx: &Transaction<'_>,
-    project_id: &str,
-    repo_id: &str,
-    min_id: i64,
-    max_id: i64,
-) -> Result<(), StorageError> {
-    // 1. Match exact sur `qualified_name`
-    tx.execute(
-        "UPDATE code_edges
-         SET dst_symbol_id = (
-                 SELECT s.id FROM code_symbols s
-                 WHERE s.project_id = code_edges.project_id
-                   AND s.repo_id = code_edges.repo_id
-                   AND s.qualified_name = code_edges.dst_target
-                 LIMIT 1
-             ),
-             confidence = 'exact'
-         WHERE project_id = ?1 AND repo_id = ?2
-           AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4
-           AND EXISTS (
-               SELECT 1 FROM code_symbols s
-               WHERE s.project_id = code_edges.project_id
-                 AND s.repo_id = code_edges.repo_id
-                 AND s.qualified_name = code_edges.dst_target
-           )",
-        params![project_id, repo_id, min_id, max_id],
-    )?;
+/// 2. `same_file` : même `file_id` que la source, cible unique (`id != src_symbol_id`) ;
+/// 3. `imported` : cible unique parmi les symboles dont le nom ou le chemin qualifié (`::` → `/`)
+///    est référencé par un import du fichier source (insensible à la casse ASCII) ;
+/// 4. `unique_name` : nom unique dans tout le dépôt (`len == 1`) ;
+/// 5. `ambiguous` : homonymes multiples dans le dépôt (`len > 1`, `dst_symbol_id = None`).
+struct EdgeResolutionIndex {
+    symbol_file: HashMap<i64, i64>,
+    by_qualified: HashMap<String, i64>,
+    by_file_name: HashMap<i64, HashMap<String, Vec<i64>>>,
+    by_name: HashMap<String, Vec<(i64, String)>>,
+    imports_by_file: HashMap<i64, Vec<String>>,
+}
 
-    // 2. Match sur `name` dans le même fichier que le symbole source (unique dans le fichier)
-    tx.execute(
-        "UPDATE code_edges
-         SET dst_symbol_id = (
-                 SELECT s.id
-                 FROM code_symbols s
-                 JOIN code_symbols src ON src.id = code_edges.src_symbol_id
-                 WHERE s.project_id = code_edges.project_id
-                   AND s.repo_id = code_edges.repo_id
-                   AND s.file_id = src.file_id
-                   AND s.name = code_edges.dst_target
-                   AND s.id != code_edges.src_symbol_id
-                 LIMIT 1
-             ),
-             confidence = 'same_file'
-         WHERE project_id = ?1 AND repo_id = ?2
-           AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4
-           AND (
-               SELECT COUNT(1)
-               FROM code_symbols s
-               JOIN code_symbols src ON src.id = code_edges.src_symbol_id
-               WHERE s.project_id = code_edges.project_id
-                 AND s.repo_id = code_edges.repo_id
-                 AND s.file_id = src.file_id
-                 AND s.name = code_edges.dst_target
-                 AND s.id != code_edges.src_symbol_id
-           ) = 1",
-        params![project_id, repo_id, min_id, max_id],
-    )?;
+impl EdgeResolutionIndex {
+    fn build(symbols: Vec<(i64, i64, String, String)>, imports: Vec<(i64, String)>) -> Self {
+        let mut symbol_file = HashMap::with_capacity(symbols.len());
+        let mut by_qualified = HashMap::with_capacity(symbols.len());
+        let mut by_file_name: HashMap<i64, HashMap<String, Vec<i64>>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<(i64, String)>> = HashMap::new();
 
-    // 3. Match sur `name` dans un module explicitement importé par le fichier source
-    tx.execute(
-        "UPDATE code_edges
-         SET dst_symbol_id = (
-                 SELECT s.id
-                 FROM code_symbols s
-                 JOIN code_symbols src ON src.id = code_edges.src_symbol_id
-                 JOIN code_symbols imp_src ON imp_src.file_id = src.file_id
-                 JOIN code_edges imp ON imp.src_symbol_id = imp_src.id
-                      AND imp.project_id = code_edges.project_id
-                      AND imp.kind = 'imports'
-                 WHERE s.project_id = code_edges.project_id
-                   AND s.repo_id = code_edges.repo_id
-                   AND s.name = code_edges.dst_target
-                   AND (
-                       imp.dst_target LIKE '%' || s.name || '%'
-                       OR imp.dst_target LIKE '%' || REPLACE(s.qualified_name, '::', '/') || '%'
-                   )
-                 LIMIT 1
-             ),
-             confidence = 'imported'
-         WHERE project_id = ?1 AND repo_id = ?2
-           AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4
-           AND (
-               SELECT COUNT(DISTINCT s.id)
-               FROM code_symbols s
-               JOIN code_symbols src ON src.id = code_edges.src_symbol_id
-               JOIN code_symbols imp_src ON imp_src.file_id = src.file_id
-               JOIN code_edges imp ON imp.src_symbol_id = imp_src.id
-                    AND imp.project_id = code_edges.project_id
-                    AND imp.kind = 'imports'
-               WHERE s.project_id = code_edges.project_id
-                 AND s.repo_id = code_edges.repo_id
-                 AND s.name = code_edges.dst_target
-                 AND (
-                     imp.dst_target LIKE '%' || s.name || '%'
-                     OR imp.dst_target LIKE '%' || REPLACE(s.qualified_name, '::', '/') || '%'
-                 )
-           ) = 1",
-        params![project_id, repo_id, min_id, max_id],
-    )?;
+        for (sym_id, file_id, name, qualified_name) in symbols {
+            symbol_file.insert(sym_id, file_id);
+            let slash_lower = qualified_name.replace("::", "/").to_ascii_lowercase();
+            by_qualified.entry(qualified_name).or_insert(sym_id);
+            by_file_name
+                .entry(file_id)
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .push(sym_id);
+            by_name.entry(name).or_default().push((sym_id, slash_lower));
+        }
 
-    // 4. Match sur `name` uniquement si ce nom est UNIQUE dans tout le dépôt (`COUNT = 1`)
-    tx.execute(
-        "UPDATE code_edges
-         SET dst_symbol_id = (
-                 SELECT s.id FROM code_symbols s
-                 WHERE s.project_id = code_edges.project_id
-                   AND s.repo_id = code_edges.repo_id
-                   AND s.name = code_edges.dst_target
-                 LIMIT 1
-             ),
-             confidence = 'unique_name'
-         WHERE project_id = ?1 AND repo_id = ?2
-           AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4
-           AND (
-               SELECT COUNT(1) FROM code_symbols s
-               WHERE s.project_id = code_edges.project_id
-                 AND s.repo_id = code_edges.repo_id
-                 AND s.name = code_edges.dst_target
-           ) = 1",
-        params![project_id, repo_id, min_id, max_id],
-    )?;
+        let mut imports_by_file: HashMap<i64, Vec<String>> = HashMap::new();
+        for (file_id, dst_target) in imports {
+            let lower = dst_target.to_ascii_lowercase();
+            let list = imports_by_file.entry(file_id).or_default();
+            if !list.iter().any(|existing| existing == &lower) {
+                list.push(lower);
+            }
+        }
 
-    // 5. Marque explicitement `ambiguous` les cibles homonymes (`COUNT > 1`, ex. `new`, `default`, `run`)
-    tx.execute(
-        "UPDATE code_edges
-         SET confidence = 'ambiguous'
-         WHERE project_id = ?1 AND repo_id = ?2
-           AND dst_symbol_id IS NULL
-           AND id BETWEEN ?3 AND ?4
-           AND (
-               SELECT COUNT(1) FROM code_symbols s
-               WHERE s.project_id = code_edges.project_id
-                 AND s.repo_id = code_edges.repo_id
-                 AND s.name = code_edges.dst_target
-           ) > 1",
-        params![project_id, repo_id, min_id, max_id],
-    )?;
+        Self {
+            symbol_file,
+            by_qualified,
+            by_file_name,
+            by_name,
+            imports_by_file,
+        }
+    }
 
-    Ok(())
+    fn resolve(&self, src_symbol_id: i64, dst_target: &str) -> Option<(Option<i64>, &'static str)> {
+        // 1. Match exact sur `qualified_name`
+        if let Some(&dst_id) = self.by_qualified.get(dst_target) {
+            return Some((Some(dst_id), "exact"));
+        }
+
+        // 2. Match sur `name` dans le même fichier que le symbole source (unique, hors auto-réf)
+        let src_file = self.symbol_file.get(&src_symbol_id).copied();
+        if let Some(file_id) = src_file {
+            if let Some(ids) = self
+                .by_file_name
+                .get(&file_id)
+                .and_then(|m| m.get(dst_target))
+            {
+                let mut iter = ids.iter().copied().filter(|&id| id != src_symbol_id);
+                if let (Some(only), None) = (iter.next(), iter.next()) {
+                    return Some((Some(only), "same_file"));
+                }
+            }
+        }
+
+        let candidates = self.by_name.get(dst_target)?;
+
+        // 3. Match sur `name` dans un module explicitement importé par le fichier source
+        if let Some(file_imports) = src_file.and_then(|fid| self.imports_by_file.get(&fid)) {
+            let target_lower = dst_target.to_ascii_lowercase();
+            if file_imports.iter().any(|imp| imp.contains(&target_lower)) {
+                if candidates.len() == 1 {
+                    if let Some(&(dst_id, _)) = candidates.first() {
+                        return Some((Some(dst_id), "imported"));
+                    }
+                }
+            } else {
+                let mut matched_id: Option<i64> = None;
+                let mut multiple = false;
+                for &(sym_id, ref slash_lower) in candidates {
+                    if file_imports.iter().any(|imp| imp.contains(slash_lower)) {
+                        match matched_id {
+                            None => matched_id = Some(sym_id),
+                            Some(prev) if prev == sym_id => {}
+                            Some(_) => {
+                                multiple = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !multiple {
+                    if let Some(dst_id) = matched_id {
+                        return Some((Some(dst_id), "imported"));
+                    }
+                }
+            }
+        }
+
+        // 4. Match sur `name` uniquement si ce nom est UNIQUE dans tout le dépôt
+        if candidates.len() == 1 {
+            if let Some(&(dst_id, _)) = candidates.first() {
+                return Some((Some(dst_id), "unique_name"));
+            }
+        }
+
+        // 5. Homonymes multiples (`new`, `default`, `run`…) : marque `ambiguous` sans cible
+        if candidates.len() > 1 {
+            return Some((None, "ambiguous"));
+        }
+
+        None
+    }
 }
 
 fn validate_codegraph_git_url(clone_url: &str) -> Result<&str, CodeGraphError> {
