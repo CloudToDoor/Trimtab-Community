@@ -2,6 +2,15 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.20.2] — 2027-01-02
+
+### Corrigé — Résolution d'arêtes AST O(N) hors verrou SQLite (`trimtab-R-0006` / [#30](https://github.com/CloudToDoor/Trimtab-Community/issues/30))
+- **Goulot SQLite `O(N^2)` dans `resolve_internal_edge_targets_batched` (`src/codegraph/store.rs`)** :
+  - Remplacement de la sous-requête corrélée SQLite à 4 tables avec prédicats `LIKE '%...%'` (étape 3 `confidence = 'imported'`) exécutée deux fois par arête sous verrou SQLite — qui pouvait saturer un cœur CPU et geler `/healthz` pendant 25+ min sur un dépôt Rust de 140+ fichiers — par un index en mémoire Rust (`EdgeResolutionIndex`, complexité linéaire `O(S + I + E)`).
+  - La construction des tables de correspondance (`qualified_name`, `(file_id, name)`, `name`, `imports_by_file`) et le calcul des 5 paliers (`exact`, `same_file`, `imported`, `unique_name`, `ambiguous`) s'exécutent entièrement **hors verrou SQLite**, suivis de courtes transactions d'écriture par lots (`EDGE_RESOLVE_BATCH`) maintenant `/healthz` sous `< 1 ms`.
+- **Test de charge & non-régression (`tests/lot27_v1_20_graph_precision_mcp_timeline.rs`)** :
+  - Nouveau test `edge_resolution_scales_linearly_on_150_rust_files_regression_r0006` indexant 150 fichiers Rust avec imports croisés et homonymes (`new`, `run`) en quelques centaines de millisecondes.
+
 ## [1.20.1] — 2027-01-02
 
 ### Ajouté — Clôture & archivage administrateur des rapports `R-XXXX` + OpenPencil `read_only` (Dogfooding)

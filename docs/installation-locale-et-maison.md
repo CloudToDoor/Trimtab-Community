@@ -31,7 +31,7 @@ cd Trimtab-Community
 docker compose -f deploy/compose/compose.yaml up -d --wait
 ```
 
-Docker télécharge l'image officielle pré-compilée (`ghcr.io/cloudtodoor/trimtab-community:v1.20.1`) et démarre Trimtab + Qdrant en mode durci.
+Docker télécharge l'image officielle pré-compilée (`ghcr.io/cloudtodoor/trimtab-community:v1.20.2`) et démarre Trimtab + Qdrant en mode durci.
 
 ### Option B — Depuis le `compose.yaml` de la racine (si vous voulez personnaliser `.env`)
 
